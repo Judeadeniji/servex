@@ -242,12 +242,12 @@ export interface ServerOptions<B extends string = "/"> {
 
 // ── Plugin ────────────────────────────────────────────────────────────────────
 
-export interface ServeXPlugin<PluginSchema = {}> {
+export interface ServeXPlugin<PluginSchema = {}, PluginEnv extends Env = Env> {
 	name: string;
 	setup<E extends Env, S, B extends string>(
 		app: ServeXRouter<E, S, B>,
 		prefix: string,
-	): ServeXRouter<E, S & PluginSchema, B>;
+	): ServeXRouter<E & PluginEnv, S & PluginSchema, B>;
 }
 
 // ── ServeXRouter ──────────────────────────────────────────────────────────────
@@ -315,14 +315,18 @@ export interface ServeXRouter<
 	onResponse(handler: HookHandler<Context<E>>): this;
 	trace(handler: (api: TraceAPI<Context<E>>) => void | Promise<void>): this;
 
-	use<PluginSchema>(
-		plugin: ServeXPlugin<PluginSchema>,
-	): ServeXRouter<E, S & PluginSchema, B>;
+	use<PluginSchema, PluginEnv extends Env = Env>(
+		plugin: ServeXPlugin<PluginSchema, PluginEnv>,
+	): ServeXRouter<E & PluginEnv, S & PluginSchema, B>;
 
-	use<P extends string, PluginSchema>(
+	use<P extends string, PluginSchema, PluginEnv extends Env = Env>(
 		path: P,
-		plugin: ServeXPlugin<PluginSchema>,
-	): ServeXRouter<E, S & { [K in AbsolutePath<B, P>]: PluginSchema }, B>;
+		plugin: ServeXPlugin<PluginSchema, PluginEnv>,
+	): ServeXRouter<
+		E & PluginEnv,
+		S & { [K in AbsolutePath<B, P>]: PluginSchema },
+		B
+	>;
 
 	use(
 		path: string | MiddlewareHandler<Context>,

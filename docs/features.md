@@ -4,22 +4,28 @@ This guide covers additional built-in features, APIs, and middlewares provided b
 
 ## Plugins
 
-ServeX allows you to modularize your application by writing reusable plugins. A plugin is simply an object that implements the `ServeXPlugin` interface, exposing a `setup` method.
+ServeX allows you to modularize your application by writing reusable plugins. Inspired by frameworks like Elysia, ServeX plugins feature **Deep Type Inference**. When a plugin injects new variables into the environment, the `app.use()` method automatically merges those types into the application, giving you flawless autocomplete in downstream routes.
 
-### Writing a Plugin
+### Writing a Typed Plugin
+
+A plugin is simply an object that implements the `ServeXPlugin<PluginSchema, PluginEnv>` interface.
 
 ```typescript
-import type { ServeXPlugin } from "servex";
+import type { ServeXPlugin, Context } from "servex";
 
-export const myPlugin: ServeXPlugin = {
-  name: "my-user-plugin",
+// Define the variables this plugin injects into the context
+type AuthEnv = {
+  Variables: {
+    user: { id: string; role: string };
+  };
+};
+
+export const authPlugin: ServeXPlugin<{}, AuthEnv> = {
+  name: "auth-plugin",
   setup(app, prefix) {
-    // You can mount routes directly onto the application instance
-    app.get(`${prefix}/profile`, (c) => c.json({ user: "Alice" }));
-    
-    // You can also register plugin-specific middlewares
-    app.use(async (c, next) => {
-       console.log(`[Plugin] Request to: ${c.req.url}`);
+    // Middleware that injects the user into the Context
+    app.use(async (c: Context<AuthEnv>, next) => {
+       c.set("user", { id: "123", role: "admin" });
        await next();
     });
 
@@ -30,17 +36,22 @@ export const myPlugin: ServeXPlugin = {
 
 ### Using a Plugin
 
-You can register plugins globally or mount them under a specific prefix using `app.use()`.
+You can register plugins globally or mount them under a specific prefix using `app.use()`. Once mounted, the generic types automatically merge.
 
 ```typescript
 import { createServer } from "servex";
-import { myPlugin } from "./my-plugin";
+import { authPlugin } from "./auth-plugin";
 
 const app = createServer();
 
-// Mounts the plugin logic to the /api prefix
-// The plugin's routes will now be available at /api/profile
-app.use("/api", myPlugin);
+// Mounts the plugin globally. The app's Env is mutated!
+app.use(authPlugin);
+
+app.get("/profile", (c) => {
+  // `user` is fully typed thanks to Deep Type Inference!
+  const user = c.get("user"); 
+  return c.json({ profileId: user.id, role: user.role });
+});
 ```
 
 ## CORS Middleware
