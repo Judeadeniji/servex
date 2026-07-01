@@ -11,13 +11,10 @@ import type { AbsolutePath, ExtractUrl } from "./router/types";
 
 // ── Environment ───────────────────────────────────────────────────────────────
 
-type Bindings = object;
-type Variables = object;
-
-export type Env = Partial<{
-	Bindings: Bindings;
-	Variables: Variables;
-}>;
+export interface Env {
+	Bindings?: object;
+	Variables?: object;
+}
 
 // ── Core Handler Types ────────────────────────────────────────────────────────
 

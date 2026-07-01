@@ -222,7 +222,7 @@ export interface Context<
 	 * @param key The variable key.
 	 * @returns The previously stored value.
 	 */
-	get<Key extends keyof E["Variables"]>(key: Key): E["Variables"][Key];
+	get<Key extends keyof (E["Variables"] & {})>(key: Key): (E["Variables"] & {})[Key];
 	get<T>(key: string): T;
 
 	/**
