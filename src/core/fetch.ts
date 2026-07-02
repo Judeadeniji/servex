@@ -3,15 +3,17 @@ import { type Context, createContext } from "../context";
 import { HttpException } from "../http-exception";
 import type { RouterAdapter } from "../router/adapter";
 import type { MatchedRoute } from "../router/base";
+import {
+    createTracer,
+    executeTracePhase,
+    executeTracePhaseSingle,
+} from "../trace";
 import type {
-	Handler,
-	Hooks,
-	Method,
-	TraceAPI,
-	TraceEvent,
-	TraceEventInfo,
-	TraceListener,
+    Handler,
+    Hooks,
+    Method
 } from "../types";
+import { SERVEX_REQUEST_ID, randomId } from "../utils";
 import { executeHandlers } from "./response";
 
 const DEFAULT_ENV = typeof process !== "undefined" ? process.env : {};
@@ -136,63 +138,12 @@ function schedulePostResponse(
 	}
 }
 
-// ── Trace helper ──────────────────────────────────────────────────────────────
-
-/**
- * Runs a set of `TraceListener`s around a phase, recording begin/end timing
- * and forwarding any error that occurred.
- *
- * Unlike the former `executeTracePhaseWithArgs` this helper is *not* generic
- * over `...args` — callers pass a zero-argument thunk `phase()` so the
- * function has a fixed call-site shape that V8 can monomorphise.
- */
-async function runWithTrace<T>(
-	listeners: TraceListener[],
-	phase: () => Promise<T> | T,
-	error?: Error | null,
-): Promise<T> {
-	const begin = performance.now();
-	const onStops: ((info: TraceEventInfo) => void | Promise<void>)[] = [];
-	const event: TraceEvent = {
-		begin,
-		onStop: (cb) => onStops.push(cb),
-	};
-
-	for (let i = 0; i < listeners.length; i++) {
-		const r = listeners[i](event);
-		if (r instanceof Promise) await r;
-	}
-
-	let result: T;
-	let phaseError: Error | null = null;
-
-	try {
-		result = await phase();
-	} catch (err) {
-		phaseError = err instanceof Error ? err : new Error(String(err));
-		throw err;
-	} finally {
-		const end = performance.now();
-		const info: TraceEventInfo = {
-			begin,
-			end,
-			error: phaseError ?? error ?? null,
-		};
-		for (let i = 0; i < onStops.length; i++) {
-			const r = onStops[i](info);
-			if (r instanceof Promise) await r;
-		}
-	}
-
-	return result!;
-}
-
 // ── Post-response execution ───────────────────────────────────────────────────
 
 async function executePostProcess(
 	hooks: Hooks,
 	context: Context,
-	responseListeners?: TraceListener[],
+	tracers?: any[],
 ): Promise<void> {
 	context.markFinished();
 
@@ -214,8 +165,8 @@ async function executePostProcess(
 		}
 
 		// Trace response listeners
-		if (responseListeners && responseListeners.length > 0) {
-			await runWithTrace(responseListeners, async () => {});
+		if (tracers && tracers.length > 0) {
+			await executeTracePhaseSingle(tracers, "response", () => {}, (context as any)[SERVEX_REQUEST_ID] || 0);
 		}
 	} catch (e) {
 		console.error("ServeX post-response error:", e);
@@ -380,17 +331,17 @@ export function baseFetch(
 						: new Response("Not Found", { status: 404 });
 			context.finalResponse = response;
 			schedulePostResponse(
-				() => executePostProcess(hooks, context!),
-				executionCtx,
-			);
+							() => executePostProcess(hooks, context!),
+							executionCtx,
+						);
 			return response;
 		} catch (error) {
 			const response = resolveErrorResponse(error, debug);
 			context.finalResponse = response;
 			schedulePostResponse(
-				() => executePostProcess(hooks, context!),
-				executionCtx,
-			);
+							() => executePostProcess(hooks, context!),
+							executionCtx,
+						);
 			return response;
 		}
 	}
@@ -417,22 +368,6 @@ export function baseFetch(
 
 // ── Full request path ─────────────────────────────────────────────────────────
 
-/**
- * The full async lifecycle path: all hook phases inlined with per-phase
- * length guards.  Trace wrapping is applied only to phases that have
- * registered listeners, detected via `hasTrace` once at function entry.
- *
- * Phases (in order):
- *  1. Trace API bootstrap (if trace hooks present)
- *  2. onRequest
- *  3. Route match + 404 / 405
- *  4. Context creation
- *  5. onBeforeHandle
- *  6. Execute handler chain (JIT executor or slow-path executeHandlers)
- *  7. onAfterHandle
- *  catch → onError hooks → resolveErrorResponse
- *  finally → schedulePostResponse (deferred, onResponse, trace response)
- */
 async function fullRequestPath(
 	router: RouterAdapter,
 	request: Request,
@@ -454,145 +389,9 @@ async function fullRequestPath(
 
 	let response: Response | undefined;
 	let context: Context | undefined;
-
-	// Per-phase trace listener arrays (populated by the TraceAPI below)
-	let tRequest: TraceListener[] | undefined;
-	let tBeforeHandle: TraceListener[] | undefined;
-	let tHandle: TraceListener[] | undefined;
-	let tAfterHandle: TraceListener[] | undefined;
-	let tError: TraceListener[] | undefined;
-	let tResponse: TraceListener[] | undefined;
-	let traceApi: TraceAPI<Context> | undefined;
+	let tracers: any[] | undefined;
 
 	try {
-		// ── 1. Bootstrap trace ─────────────────────────────────────────────────
-		if (hasTrace) {
-			tRequest = [];
-			tBeforeHandle = [];
-			tHandle = [];
-			tAfterHandle = [];
-			tError = [];
-			tResponse = [];
-
-			// Context is not yet available, so provide a lazy getter
-			// that resolves once context has been created.
-			let _ctx: Context | undefined;
-			traceApi = {
-				get context() {
-					return _ctx as Context;
-				},
-				onRequest: (cb) => tRequest!.push(cb),
-				onBeforeHandle: (cb) => tBeforeHandle!.push(cb),
-				onHandle: (cb) => tHandle!.push(cb),
-				onAfterHandle: (cb) => tAfterHandle!.push(cb),
-				onError: (cb) => tError!.push(cb),
-				onResponse: (cb) => tResponse!.push(cb),
-			};
-
-			for (let i = 0; i < traceLen; i++) {
-				const r = hooks.trace[i](traceApi);
-				if (r instanceof Promise) await r;
-			}
-
-			// Now create context and wire it back into the traceApi getter
-			const route = router.match(method, pathname);
-			if (!route?.matched && route?.is405) {
-				return new Response("Method Not Allowed", { status: 405 });
-			}
-			context = createContext(
-				request,
-				envBindings ?? DEFAULT_ENV,
-				route ? resolveRouteParams(route) : null,
-				executionCtx,
-				debug,
-			);
-			_ctx = context;
-
-			// ── 2. onRequest (with trace) ──────────────────────────────────────
-			if (onReqLen > 0 || tRequest.length > 0) {
-				const res = await runWithTrace(tRequest, async () => {
-					for (let i = 0; i < onReqLen; i++) {
-						const r = hooks.onRequest[i](context!);
-						const result = r instanceof Promise ? await r : r;
-						if (result instanceof Response) return result;
-					}
-				});
-				if (res instanceof Response) return res;
-			}
-
-			// ── 3. 404 / middlewares (with trace) ──────────────────────────────
-			if (!route?.matched) {
-				response = await runWithTrace(tHandle, async () => {
-					if (middlewares.length > 0) {
-						const r = await executeHandlers(context!, middlewares);
-						return r ?? new Response("Not Found", { status: 404 });
-					}
-					return new Response("Not Found", { status: 404 });
-				});
-
-				if (onAfterLen > 0 || tAfterHandle!.length > 0) {
-					response = await runWithTrace(tAfterHandle!, async () => {
-						let res = response!;
-						for (let i = 0; i < onAfterLen; i++) {
-							const r = hooks.onAfterHandle[i](context!, res);
-							const result = r instanceof Promise ? await r : r;
-							if (result instanceof Response) res = result;
-						}
-						return res;
-					});
-				}
-				return response!;
-			}
-
-			// ── 4. onBeforeHandle (with trace) ────────────────────────────────
-			if (onBeforeLen > 0 || tBeforeHandle.length > 0) {
-				const res = await runWithTrace(tBeforeHandle, async () => {
-					for (let i = 0; i < onBeforeLen; i++) {
-						const r = hooks.onBeforeHandle[i](context!);
-						const result = r instanceof Promise ? await r : r;
-						if (result instanceof Response) return result;
-					}
-				});
-				if (res instanceof Response) return res;
-			}
-
-			// ── 5. Execute handlers (with trace) ──────────────────────────────
-			const executor = getOrCompileExecutor(route, jit);
-			const handlers = executor
-				? undefined
-				: ((Array.isArray(route.handlers)
-						? route.handlers
-						: [route.handlers]) as Handler<Context>[]);
-
-			response = await runWithTrace(tHandle, async () => {
-				const r = executor
-					? await executor(context!)
-					: await executeHandlers(context!, handlers!);
-				// JIT compiler may return Error instances as values
-				if (r instanceof Error) throw r;
-				return r instanceof Response
-					? r
-					: new Response("Not Found", { status: 404 });
-			});
-
-			// ── 6. onAfterHandle (with trace) ─────────────────────────────────
-			if (onAfterLen > 0 || tAfterHandle.length > 0) {
-				response = await runWithTrace(tAfterHandle, async () => {
-					let res = response!;
-					for (let i = 0; i < onAfterLen; i++) {
-						const r = hooks.onAfterHandle[i](context!, res);
-						const result = r instanceof Promise ? await r : r;
-						if (result instanceof Response) res = result;
-					}
-					return res;
-				});
-			}
-
-			return response!;
-		}
-
-		// ── No trace: inlined phases without wrapping overhead ─────────────────
-
 		// ── 1. Route match (early 405) ─────────────────────────────────────────
 		const route = router.match(method, pathname);
 		if (!route?.matched && route?.is405) {
@@ -608,35 +407,80 @@ async function fullRequestPath(
 			debug,
 		);
 
+		let contextId: string | number = 0;
+		if (hasTrace) {
+			contextId = randomId();
+			(context as any)[SERVEX_REQUEST_ID] = contextId;
+			tracers = hooks.trace.map(t => createTracer(t as any)(context!));
+		}
+
 		// ── 3. onRequest ───────────────────────────────────────────────────────
-		for (let i = 0; i < onReqLen; i++) {
-			const r = hooks.onRequest[i](context);
-			const result = r instanceof Promise ? await r : r;
-			if (result instanceof Response) return result;
+		if (onReqLen > 0 || hasTrace) {
+			const res = hasTrace
+				? await executeTracePhase(tracers!, "request", hooks.onRequest, async (hook) => {
+						const r = hook(context!);
+						const result = r instanceof Promise ? await r : r;
+						if (result instanceof Response) return result;
+				  }, contextId)
+				: await (async () => {
+						for (let i = 0; i < onReqLen; i++) {
+							const r = hooks.onRequest[i](context!);
+							const result = r instanceof Promise ? await r : r;
+							if (result instanceof Response) return result;
+						}
+				  })();
+			
+			if (res instanceof Response) return res;
 		}
 
 		// ── 4. 404 / middlewares ───────────────────────────────────────────────
 		if (!route?.matched) {
-			if (middlewares.length > 0) {
-				const r = await executeHandlers(context, middlewares);
-				response = r ?? new Response("Not Found", { status: 404 });
-			} else {
-				response = new Response("Not Found", { status: 404 });
-			}
+			const handlePhase = async () => {
+				if (middlewares.length > 0) {
+					const r = await executeHandlers(context!, middlewares);
+					return r ?? new Response("Not Found", { status: 404 });
+				}
+				return new Response("Not Found", { status: 404 });
+			};
 
-			for (let i = 0; i < onAfterLen; i++) {
-				const r = hooks.onAfterHandle[i](context, response);
-				const result = r instanceof Promise ? await r : r;
-				if (result instanceof Response) response = result;
+			response = hasTrace
+				? await executeTracePhaseSingle(tracers!, "handle", handlePhase, contextId)
+				: await handlePhase();
+
+			if (onAfterLen > 0 || hasTrace) {
+				hasTrace
+					? await executeTracePhase(tracers!, "afterHandle", hooks.onAfterHandle, async (hook) => {
+							const r = hook(context!, response!);
+							const result = r instanceof Promise ? await r : r;
+							if (result instanceof Response) response = result;
+					  }, contextId)
+					: await (async () => {
+							for (let i = 0; i < onAfterLen; i++) {
+								const r = hooks.onAfterHandle[i](context!, response!);
+								const result = r instanceof Promise ? await r : r;
+								if (result instanceof Response) response = result;
+							}
+					  })();
 			}
-			return response;
+			return response!;
 		}
 
 		// ── 5. onBeforeHandle ──────────────────────────────────────────────────
-		for (let i = 0; i < onBeforeLen; i++) {
-			const r = hooks.onBeforeHandle[i](context);
-			const result = r instanceof Promise ? await r : r;
-			if (result instanceof Response) return result;
+		if (onBeforeLen > 0 || hasTrace) {
+			const res = hasTrace
+				? await executeTracePhase(tracers!, "beforeHandle", hooks.onBeforeHandle, async (hook) => {
+						const r = hook(context!);
+						const result = r instanceof Promise ? await r : r;
+						if (result instanceof Response) return result;
+				  }, contextId)
+				: await (async () => {
+						for (let i = 0; i < onBeforeLen; i++) {
+							const r = hooks.onBeforeHandle[i](context!);
+							const result = r instanceof Promise ? await r : r;
+							if (result instanceof Response) return result;
+						}
+				  })();
+			if (res instanceof Response) return res;
 		}
 
 		// ── 6. Execute handlers ────────────────────────────────────────────────
@@ -647,28 +491,39 @@ async function fullRequestPath(
 					? route.handlers
 					: [route.handlers]) as Handler<Context>[]);
 
-		const handlerResult = executor
-			? await executor(context)
-			: await executeHandlers(context, handlers!);
+		const handlePhase = async () => {
+			const r = executor
+				? await executor(context!)
+				: await executeHandlers(context!, handlers!);
+			if (r instanceof Error) throw r;
+			return r instanceof Response ? r : new Response("Not Found", { status: 404 });
+		};
 
-		// JIT compiler may return Error instances as values — treat as thrown
-		if (handlerResult instanceof Error) throw handlerResult;
-
-		response =
-			handlerResult instanceof Response
-				? handlerResult
-				: new Response("Not Found", { status: 404 });
+		response = hasTrace
+			? await executeTracePhaseSingle(tracers!, "handle", handlePhase, contextId)
+			: await handlePhase();
 
 		// ── 7. onAfterHandle ───────────────────────────────────────────────────
-		for (let i = 0; i < onAfterLen; i++) {
-			const r = hooks.onAfterHandle[i](context, response);
-			const result = r instanceof Promise ? await r : r;
-			if (result instanceof Response) response = result;
+		if (onAfterLen > 0 || hasTrace) {
+			 hasTrace
+				? await executeTracePhase(tracers!, "afterHandle", hooks.onAfterHandle, async (hook) => {
+						const r = hook(context!, response!);
+						const result = r instanceof Promise ? await r : r;
+						if (result instanceof Response) response = result;
+				  }, contextId)
+				: await (async () => {
+						for (let i = 0; i < onAfterLen; i++) {
+							const r = hooks.onAfterHandle[i](context!, response!);
+							const result = r instanceof Promise ? await r : r;
+							if (result instanceof Response) response = result;
+						}
+				  })();
 		}
 	} catch (error) {
-		// ── onError hooks (and trace error listeners) ──────────────────────────
+		const contextId = context ? (context as any)[SERVEX_REQUEST_ID] || 0 : 0;
 		const hasErrListeners =
-			context && (onErrLen > 0 || (hasTrace && tError && tError.length > 0));
+			context && (onErrLen > 0 || hasTrace);
+			
 		if (hasErrListeners) {
 			const phase = async () => {
 				for (let i = 0; i < onErrLen; i++) {
@@ -678,14 +533,13 @@ async function fullRequestPath(
 				}
 			};
 
-			const errRes =
-				hasTrace && tError && tError.length > 0
-					? await runWithTrace(
-							tError,
-							phase,
-							error instanceof Error ? error : new Error(String(error)),
-						)
-					: await phase();
+			const errRes = hasTrace
+				? await executeTracePhase(tracers!, "error", hooks.onError, async (hook) => {
+						const r = hook(error as Error, context!);
+						const result = r instanceof Promise ? await r : r;
+						if (result instanceof Response) return result;
+				  }, contextId)
+				: await phase();
 
 			if (errRes instanceof Response) {
 				response = errRes;
@@ -699,35 +553,21 @@ async function fullRequestPath(
 		if (context) {
 			if (response) context.finalResponse = response;
 
-			// Capture tResponse NOW before the cleanup below clears the outer
-			// variable — the closure passed to schedulePostResponse would
-			// otherwise see `undefined` when it eventually runs.
-			const capturedResponseListeners = tResponse;
-
+			const capturedTracers = tracers;
 			const needsPostProcess =
 				hooks.onResponse.length > 0 ||
 				!!context.deferred ||
-				(hasTrace &&
-					capturedResponseListeners &&
-					capturedResponseListeners.length > 0);
+				(hasTrace && capturedTracers);
 
 			if (needsPostProcess) {
 				schedulePostResponse(
-					() => executePostProcess(hooks, context!, capturedResponseListeners),
+					() => executePostProcess(hooks, context!, capturedTracers),
 					executionCtx,
 				);
 			}
 		}
 
-		// Release all references so GC can collect per-request state
-		traceApi = undefined;
-		tRequest =
-			tBeforeHandle =
-			tHandle =
-			tAfterHandle =
-			tError =
-			tResponse =
-				undefined;
+		tracers = undefined;
 	}
 
 	return response!;

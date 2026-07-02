@@ -1,67 +1,83 @@
 import type { Context } from "../context";
 import type { InternalHandler } from "../types";
+import { type Introspect, introspect } from "./introspect";
+
+function buildLayer(j: number, handlers: InternalHandler[]): string {
+	if (j >= handlers.length) {
+		return `    return undefined;\n`;
+	}
+
+	const handler = handlers[j];
+	const needsNext = typeof handler === "function" && handler.length > 1;
+	let code = ``;
+
+	if (needsNext) {
+		code += `    let nextCalled_${j} = false;\n`;
+		code += `    let nextPromise_${j};\n`;
+		code += `    const next_${j} = () => {\n`;
+		code += `      if (nextCalled_${j}) throw new Error("next() called multiple times");\n`;
+		code += `      nextCalled_${j} = true;\n`;
+		code += `      let pRes_${j} = (() => {\n`;
+		code += buildLayer(j + 1, handlers);
+		code += `      })();\n`;
+		code += `      let p_${j} = pRes_${j} instanceof Promise ? pRes_${j} : Promise.resolve(pRes_${j});\n`;
+		code += `      nextPromise_${j} = p_${j};\n`;
+		code += `      return p_${j};\n`;
+		code += `    };\n`;
+
+		code += `    let res_${j} = deps.handlers[${j}](context, next_${j});\n`;
+		code += `    if (res_${j} instanceof Promise) {\n`;
+		code += `      return res_${j}.then(r_${j} => {\n`;
+		code += `        if (r_${j} instanceof Response || r_${j} instanceof Error) return r_${j};\n`;
+		code += `        if (nextCalled_${j} && nextPromise_${j}) return nextPromise_${j};\n`;
+		code += `        return undefined;\n`;
+		code += `      });\n`;
+		code += `    }\n`;
+		code += `    if (res_${j} instanceof Response || res_${j} instanceof Error) return res_${j};\n`;
+		code += `    if (nextCalled_${j} && nextPromise_${j}) return nextPromise_${j};\n`;
+		code += `    return undefined;\n`;
+	} else {
+		code += `    let res_${j} = deps.handlers[${j}](context);\n`;
+		code += `    if (res_${j} instanceof Promise) {\n`;
+		code += `      return res_${j}.then(r_${j} => (r_${j} instanceof Response || r_${j} instanceof Error) ? r_${j} : undefined);\n`;
+		code += `    }\n`;
+		code += `    return (res_${j} instanceof Response || res_${j} instanceof Error) ? res_${j} : undefined;\n`;
+	}
+
+	return code;
+}
 
 /**
  * JIT compiles an array of handlers into a single flat async function.
- * This version uses a single closure approach with an explicit switch statement.
+ * This version uses a fully unrolled closure strategy (inspired by Elysia),
+ * completely eliminating the recursive switch statement overhead.
  *
  * Why?
- * 1. Monomorphic Call Sites: V8 can optimize the switch cases perfectly.
- * 2. Memory Opt: Allocates EXACTLY 1 `next()` closure per request instead of N closures.
- * 3. State Opt: Uses a simple integer bitmask (or Uint8Array) to perfectly mimic `next()`
- *    short-circuiting and duplicate call prevention without array allocations.
+ * 1. Zero Switch Statements: Execution flows strictly sequentially.
+ * 2. Zero Recursive Functions: No \`dispatch\` function needed.
+ * 3. Monomorphic Next: Each \`next_i\` is a unique, statically defined closure heavily optimized by V8.
  */
-export function buildCompilerSource(handlers: InternalHandler[]): string {
+export function buildCompilerSource(
+	handlers: InternalHandler[],
+	inference: Introspect.Inference,
+): string {
 	if (handlers.length === 0) {
 		return `return () => Promise.resolve(undefined);\n`;
 	}
 
-	let code = `  function dispatch(i, context) {\n`;
-	code += `    if (i >= ${handlers.length}) return undefined;\n`;
-	code += `    let res;\n`;
-	code += `    switch(i) {\n`;
+	let code = `  return function(context) {\n`;
 
-	for (let j = 0; j < handlers.length; j++) {
-		const handler = handlers[j];
-		const needsNext = typeof handler === "function" && handler.length > 1;
-		code += `      case ${j}:\n`;
-		if (needsNext) {
-			code += `        {\n`;
-			code += `          let nextCalled = false;\n`;
-			code += `          let nextPromise;\n`;
-			code += `          const next = () => {\n`;
-			code += `            if (nextCalled) throw new Error("next() called multiple times");\n`;
-			code += `            nextCalled = true;\n`;
-			code += `            let p = dispatch(${j + 1}, context);\n`;
-			code += `            nextPromise = p instanceof Promise ? p : Promise.resolve(p);\n`;
-			code += `            return nextPromise;\n`;
-			code += `          };\n`;
-			code += `          res = deps.handlers[${j}](context, next);\n`;
-			code += `          if (res instanceof Promise) {\n`;
-			code += `            return res.then(r => {\n`;
-			code += `              if (r instanceof Response || r instanceof Error) return r;\n`;
-			code += `              if (nextCalled && nextPromise) return nextPromise;\n`;
-			code += `              return undefined;\n`;
-			code += `            });\n`;
-			code += `          }\n`;
-			code += `          if (res instanceof Response || res instanceof Error) return res;\n`;
-			code += `          if (nextCalled && nextPromise) return nextPromise;\n`;
-			code += `          return undefined;\n`;
-			code += `        }\n`;
-		} else {
-			code += `        res = deps.handlers[${j}](context);\n`;
-			code += `        if (res instanceof Promise) {\n`;
-			code += `          return res.then(r => (r instanceof Response || r instanceof Error) ? r : undefined);\n`;
-			code += `        }\n`;
-			code += `        return (res instanceof Response || res instanceof Error) ? res : undefined;\n`;
-		}
+	// Eagerly trigger lazy initializations if we statically proved the handlers will use them.
+	// This warms up V8's hidden classes (shapes) upfront, ensuring the user's handler
+	// code runs against a fully stabilized object shape without inline cache misses.
+	if (inference.query) {
+		code += `    context.query();\n`;
+	}
+	if (inference.headers) {
+		code += `    context.header();\n`;
 	}
 
-	code += `    }\n`;
-	code += `    return undefined;\n`;
-	code += `  }\n`;
-	code += `  return function(context) {\n`;
-	code += `    return dispatch(0, context);\n`;
+	code += buildLayer(0, handlers);
 	code += `  };\n`;
 
 	return code;
@@ -74,7 +90,14 @@ export function compileHandlerChain(
 		return async () => undefined;
 	}
 
-	const code = buildCompilerSource(handlers);
+	const fns = handlers.filter(
+		(h) => typeof h === "function",
+	) as import("../types").Handler[];
+	const inference = introspect(fns);
+
+	const code = buildCompilerSource(handlers, inference);
 	const fn = new Function("deps", code);
 	return fn({ handlers });
 }
+
+export * from "./introspect";

@@ -64,30 +64,10 @@ export type ErrorHook<C = Context> = (
 	ctx: C,
 ) => void | Promise<void> | Response | Promise<Response>;
 
-// ── Trace Types ───────────────────────────────────────────────────────────────
-
-export interface TraceEventInfo {
-	begin: number;
-	end: number;
-	error?: Error | null;
-}
-
-export interface TraceEvent {
-	begin: number;
-	onStop: (callback: (info: TraceEventInfo) => void | Promise<void>) => void;
-}
-
-export type TraceListener = (event: TraceEvent) => void | Promise<void>;
-
-export interface TraceAPI<C = Context> {
-	context: C;
-	onRequest(listener: TraceListener): void;
-	onBeforeHandle(listener: TraceListener): void;
-	onHandle(listener: TraceListener): void;
-	onAfterHandle(listener: TraceListener): void;
-	onError(listener: TraceListener): void;
-	onResponse(listener: TraceListener): void;
-}
+import type { TraceHandler } from "./trace";
+import type { Server } from ".";
+import type { ListenCallback, Serve } from "./adapter";
+export type { TraceHandler };
 
 // ── Hooks Aggregate ───────────────────────────────────────────────────────────
 
@@ -97,7 +77,7 @@ export interface Hooks<E extends Env = Env> {
 	onAfterHandle: AfterHandleHook<Context<E>>[];
 	onError: ErrorHook<Context<E>>[];
 	onResponse: HookHandler<Context<E>>[];
-	trace: ((api: TraceAPI<Context<E>>) => void | Promise<void>)[];
+	trace: TraceHandler<Context<E>>[];
 }
 
 // ── Route / ServerRoute ───────────────────────────────────────────────────────
@@ -296,7 +276,7 @@ type PlainRouteSchema<M extends string, R> = R extends InlineHandler
  * into the accumulated schema `S`.
  * @internal
  */
-type AddRoute<
+type Routes<
 	E extends Env,
 	S,
 	B extends string,
@@ -310,7 +290,7 @@ export interface ServeXRouter<
 	B extends string = "/",
 > {
 	onResponse(handler: HookHandler<Context<E>>): this;
-	trace(handler: (api: TraceAPI<Context<E>>) => void | Promise<void>): this;
+	trace(handler: TraceHandler<Context<E>>): this;
 
 	use<PluginSchema, PluginEnv extends Env = Env>(
 		plugin: ServeXPlugin<PluginSchema, PluginEnv>,
@@ -340,7 +320,7 @@ export interface ServeXRouter<
 		path: P,
 		validator: ValidatorMiddleware<T, Schema>,
 		handler: InlineHandler,
-	): AddRoute<
+	): Routes<
 		E,
 		S,
 		B,
@@ -357,17 +337,17 @@ export interface ServeXRouter<
 		path: P,
 		validator: ValidatorMiddleware<T, Schema>,
 		handler: Handler<ValidatedContext<E, P, T, Schema>, R>,
-	): AddRoute<E, S, B, P, ValidatedRouteSchema<"GET", T, Schema, R>>;
+	): Routes<E, S, B, P, ValidatedRouteSchema<"GET", T, Schema, R>>;
 
 	get<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"GET", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"GET", R>>;
 
 	get<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { GET: R }>;
+	): Routes<E, S, B, P, { GET: R }>;
 
 	// ── POST ──────────────────────────────────────────────────────────────────
 
@@ -379,7 +359,7 @@ export interface ServeXRouter<
 		path: P,
 		validator: ValidatorMiddleware<T, Schema>,
 		handler: InlineHandler,
-	): AddRoute<
+	): Routes<
 		E,
 		S,
 		B,
@@ -396,17 +376,17 @@ export interface ServeXRouter<
 		path: P,
 		validator: ValidatorMiddleware<T, Schema>,
 		handler: Handler<ValidatedContext<E, P, T, Schema>, R>,
-	): AddRoute<E, S, B, P, ValidatedRouteSchema<"POST", T, Schema, R>>;
+	): Routes<E, S, B, P, ValidatedRouteSchema<"POST", T, Schema, R>>;
 
 	post<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"POST", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"POST", R>>;
 
 	post<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { POST: R }>;
+	): Routes<E, S, B, P, { POST: R }>;
 
 	// ── PUT ───────────────────────────────────────────────────────────────────
 
@@ -418,7 +398,7 @@ export interface ServeXRouter<
 		path: P,
 		validator: ValidatorMiddleware<T, Schema>,
 		handler: InlineHandler,
-	): AddRoute<
+	): Routes<
 		E,
 		S,
 		B,
@@ -435,77 +415,77 @@ export interface ServeXRouter<
 		path: P,
 		validator: ValidatorMiddleware<T, Schema>,
 		handler: Handler<ValidatedContext<E, P, T, Schema>, R>,
-	): AddRoute<E, S, B, P, ValidatedRouteSchema<"PUT", T, Schema, R>>;
+	): Routes<E, S, B, P, ValidatedRouteSchema<"PUT", T, Schema, R>>;
 
 	put<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"PUT", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"PUT", R>>;
 
 	put<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { PUT: R }>;
+	): Routes<E, S, B, P, { PUT: R }>;
 
 	// ── DELETE ────────────────────────────────────────────────────────────────
 
 	delete<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"DELETE", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"DELETE", R>>;
 
 	delete<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { DELETE: R }>;
+	): Routes<E, S, B, P, { DELETE: R }>;
 
 	// ── PATCH ─────────────────────────────────────────────────────────────────
 
 	patch<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"PATCH", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"PATCH", R>>;
 
 	patch<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { PATCH: R }>;
+	): Routes<E, S, B, P, { PATCH: R }>;
 
 	// ── OPTIONS ───────────────────────────────────────────────────────────────
 
 	options<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"OPTIONS", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"OPTIONS", R>>;
 
 	options<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { OPTIONS: R }>;
+	): Routes<E, S, B, P, { OPTIONS: R }>;
 
 	// ── HEAD ──────────────────────────────────────────────────────────────────
 
 	head<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"HEAD", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"HEAD", R>>;
 
 	head<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { HEAD: R }>;
+	): Routes<E, S, B, P, { HEAD: R }>;
 
 	// ── ALL ───────────────────────────────────────────────────────────────────
 
 	all<P extends string, R extends InlineHandler>(
 		path: P,
 		...args: [...Handler[], R]
-	): AddRoute<E, S, B, P, PlainRouteSchema<"ALL", R>>;
+	): Routes<E, S, B, P, PlainRouteSchema<"ALL", R>>;
 
 	all<P extends string, R>(
 		path: P,
 		...args: [...Handler[], Handler<Context<E, P>, R>]
-	): AddRoute<E, S, B, P, { ALL: R }>;
+	): Routes<E, S, B, P, { ALL: R }>;
 
 	// ── Subrouting ────────────────────────────────────────────────────────────
 
@@ -584,7 +564,7 @@ export interface ServeXRouter<
 	 * Note: This method is only fully implemented on the main application instance.
 	 */
 	listen(
-		options: string | number | Partial<import("./adapter/server").Serve>,
-		callback?: import("./adapter/server").ListenCallback,
-	): import("./adapter/server").Server;
+		options: string | number | Partial<Serve>,
+		callback?: ListenCallback,
+	): Server;
 }

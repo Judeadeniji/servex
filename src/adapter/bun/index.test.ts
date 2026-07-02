@@ -1,12 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 import { createServer } from "../../../src/app";
+import { BunAdapter } from "../../../src/adapter/bun";
 import { validator } from "../../../src/middlewares/validator";
 import { HttpException } from "../../errors";
 
 describe("Bun adapter integration (adapted from Elysia)", () => {
 	it("handle query guard", async () => {
-		const app = createServer();
+		const app = createServer({ adapter: BunAdapter });
 
 		const queryValidator = validator("query", z.object({ a: z.string() }));
 
@@ -35,7 +36,7 @@ describe("Bun adapter integration (adapted from Elysia)", () => {
 	it("handle static response with onRequest and onError", async () => {
 		let caughtError: HttpException<string>;
 
-		const app = createServer()
+		const app = createServer({ adapter: BunAdapter })
 			.onError((error, c) => {
 				caughtError = error as typeof caughtError;
 				return c.text(
@@ -64,7 +65,7 @@ describe("Bun adapter integration (adapted from Elysia)", () => {
 	});
 
 	it("handle non-ASCII path", async () => {
-		const app = createServer();
+		const app = createServer({ adapter: BunAdapter });
 		app.get("/สวัสดี", "สบายดีไหม");
 
 		const server = app.listen(0);

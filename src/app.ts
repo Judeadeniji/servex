@@ -21,7 +21,7 @@ import type {
     ServerRoute,
     ServeXPlugin,
     ServeXRouter,
-    TraceAPI,
+    TraceHandler
 } from "./types";
 import { isHTMLBundle, SUPPORTED_METHODS } from "./utils";
 
@@ -52,7 +52,7 @@ export class ServeXRouterImpl<
 		);
 	}
 
-	trace(_handler: (api: TraceAPI<Context<E>>) => void | Promise<void>): this {
+	trace(_handler: TraceHandler<Context<E>>): this {
 		throw new Error(
 			"trace hook can only be registered on the main ServeXApp instance, not a sub-router.",
 		);
@@ -400,7 +400,7 @@ export class ServeXApp<
 		this.hooks.onResponse.push(handler);
 		return this;
 	}
-	trace(handler: (api: TraceAPI<Context<E>>) => void | Promise<void>) {
+	trace(handler: TraceHandler<Context<E>>) {
 		this.hooks.trace.push(handler as never);
 		return this;
 	}
