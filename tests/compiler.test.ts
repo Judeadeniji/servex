@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
 	buildCompilerSource,
 	compileHandlerChain,
+	introspect
 } from "../src/compiler/index";
 import { createContext } from "../src/context";
-import type { Handler } from "../src/types";
+import type { Handler, InternalHandler } from "../src/types";
 
 describe("JIT Compiler", () => {
 	const req = new Request("http://localhost/");
@@ -12,24 +13,26 @@ describe("JIT Compiler", () => {
 
 	describe("buildCompilerSource (Code Generation)", () => {
 		test("should generate empty async function for 0 handlers", () => {
-			const source = buildCompilerSource([]);
+			const handlers: InternalHandler[] = [];
+			const source = buildCompilerSource(handlers, introspect(handlers as Handler[]));
 			expect(source).toContain("return () => Promise.resolve(undefined);");
 		});
 
 		test("should use localized next closures and nextCalled variables", () => {
 			const handlers: Handler<any>[] = Array(5).fill((_c: any, n: any) => n());
-			const source = buildCompilerSource(handlers);
-			expect(source).toContain("let nextCalled = false;");
-			expect(source).toContain("const next = () => {");
+			const source = buildCompilerSource(handlers, introspect(handlers));
+			expect(source).toContain("let nextCalled_0 = false;");
+			expect(source).toContain("const next_0 = () => {");
 		});
 
 		test("should omit 'next' arg for terminal handlers", () => {
 			const syncNext: Handler<any> = (_c, next) => next();
 			const terminal: Handler<any> = (_c) => new Response("OK");
-			const source = buildCompilerSource([syncNext, terminal]);
+			const handlers = [syncNext, terminal];
+			const source = buildCompilerSource(handlers, introspect(handlers));
 
 			// Handler 0 (syncNext) should pass 'next'
-			expect(source).toContain("deps.handlers[0](context, next)");
+			expect(source).toContain("deps.handlers[0](context, next_0)");
 			// Handler 1 (terminal) should NOT pass 'next'
 			expect(source).toContain("deps.handlers[1](context)");
 		});

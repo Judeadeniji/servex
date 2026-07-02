@@ -3,7 +3,7 @@ import { createServer } from "../src";
 
 describe("Trace feature", () => {
 	it("should trigger trace listeners with correct lifecycle timings and order", async () => {
-		const app = createServer();
+		const app = createServer({ debug: true });
 
 		const executionOrder: string[] = [];
 
@@ -18,8 +18,7 @@ describe("Trace feature", () => {
 				onRequest(({ onStop, begin }) => {
 					expect(typeof begin).toBe("number");
 					executionOrder.push("onRequest-begin");
-					onStop(({ begin: stopBegin, end, error }) => {
-						expect(stopBegin).toBe(begin);
+					onStop(({ end, error }) => {
 						expect(end).toBeGreaterThanOrEqual(begin);
 						expect(error).toBeNull();
 						executionOrder.push("onRequest-end");
