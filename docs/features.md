@@ -42,10 +42,8 @@ You can register plugins globally or mount them under a specific prefix using `a
 import { createServer } from "servex";
 import { authPlugin } from "./auth-plugin";
 
-const app = createServer();
-
 // Mounts the plugin globally. The app's Env is mutated!
-app.use(authPlugin);
+const app = createServer().use(authPlugin);
 
 app.get("/profile", (c) => {
   // `user` is fully typed thanks to Deep Type Inference!
