@@ -1,6 +1,6 @@
-import { WebStandardAdapter } from "./adapter/web-standard";
 import type { ListenCallback, Serve, Server } from "./adapter/server";
 import type { ServeXAdapter } from "./adapter/types";
+import { WebStandardAdapter } from "./adapter/web-standard";
 import { compileHandlerChain } from "./compiler";
 import type { Context } from "./context";
 import type { ServeXExecutionContext } from "./core/fetch";
@@ -8,20 +8,20 @@ import { baseFetch } from "./core/fetch";
 import { RouterAdapter, RouterType } from "./router/adapter";
 import type { NormalisePath } from "./router/types";
 import type {
-	AfterHandleHook,
-	Env,
-	ErrorHook,
-	Handler,
-	HookHandler,
-	Hooks,
-	InlineHandler,
-	Method,
-	MiddlewareHandler,
-	ServerOptions,
-	ServerRoute,
-	ServeXPlugin,
-	ServeXRouter,
-	TraceAPI,
+    AfterHandleHook,
+    Env,
+    ErrorHook,
+    Handler,
+    HookHandler,
+    Hooks,
+    InlineHandler,
+    Method,
+    MiddlewareHandler,
+    ServerOptions,
+    ServerRoute,
+    ServeXPlugin,
+    ServeXRouter,
+    TraceAPI,
 } from "./types";
 import { isHTMLBundle, SUPPORTED_METHODS } from "./utils";
 
@@ -68,19 +68,20 @@ export class ServeXRouterImpl<
 			pathOrPlugin !== null &&
 			"setup" in pathOrPlugin
 		) {
-			pathOrPlugin.setup(this as unknown as ServeXRouter<E, S, B>, "");
+			pathOrPlugin.setup(this as unknown as ServeXRouter, "");
 			return this;
 		}
 
 		if (typeof pathOrPlugin === "string") {
 			if (
 				middlewaresOrPlugins.length === 1 &&
-				typeof middlewaresOrPlugins[0] === "object" &&
-				"setup" in middlewaresOrPlugins[0]
+			typeof middlewaresOrPlugins[0] === "object" &&
+			middlewaresOrPlugins[0] !== null &&
+			"setup" in middlewaresOrPlugins[0]
 			) {
 				const plugin = middlewaresOrPlugins[0] as ServeXPlugin;
 				this.route(pathOrPlugin, (childApp) =>
-					plugin.setup(childApp, pathOrPlugin),
+					plugin.setup(childApp as unknown as ServeXRouter, pathOrPlugin),
 				);
 				return this;
 			}
@@ -358,7 +359,7 @@ export class ServeXApp<
 		this.basePath = normalisePath(basePath) as B;
 	}
 
-	onRequest(handler: HookHandler<Context>) {
+	onRequest(handler: HookHandler<Context<E>>) {
 		this.hooks.onRequest.push(handler);
 		return this;
 	}
@@ -383,15 +384,15 @@ export class ServeXApp<
 		}
 		return this;
 	}
-	onBeforeHandle(handler: HookHandler<Context>) {
+	onBeforeHandle(handler: HookHandler<Context<E>>) {
 		this.hooks.onBeforeHandle.push(handler);
 		return this;
 	}
-	onAfterHandle(handler: AfterHandleHook<Context>) {
+	onAfterHandle(handler: AfterHandleHook<Context<E>>) {
 		this.hooks.onAfterHandle.push(handler);
 		return this;
 	}
-	onError(handler: ErrorHook<Context>) {
+	onError(handler: ErrorHook<Context<E>>) {
 		this.hooks.onError.push(handler);
 		return this;
 	}
@@ -422,9 +423,10 @@ export class ServeXApp<
 			if (
 				middlewaresOrPlugins.length === 1 &&
 				typeof middlewaresOrPlugins[0] === "object" &&
-				"setup" in middlewaresOrPlugins[0]
+				middlewaresOrPlugins[0] !== null &&
+				"setup" in (middlewaresOrPlugins[0] as object)
 			) {
-				super.use(pathOrPlugin, middlewaresOrPlugins[0] as ServeXPlugin);
+				super.use(pathOrPlugin as string, middlewaresOrPlugins[0] as ServeXPlugin);
 				return this;
 			}
 			if (pathOrPlugin === "*" || pathOrPlugin === "/*") {
@@ -500,7 +502,7 @@ export class ServeXApp<
 			method,
 			pathname,
 			this.middlewares,
-			this.hooks as Hooks,
+			this.hooks as unknown as Hooks,
 			env,
 			executionCtx as ServeXExecutionContext | undefined,
 			this.debug,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createServer, } from "./app";
-import type { ServeXPlugin, ServeXRouter } from "./types";
+import type { ServeXPlugin, } from "./types";
 
 describe("Plugin Deep Type Inference", () => {
 	test("should inject variables into the context seamlessly", async () => {
@@ -15,11 +15,11 @@ describe("Plugin Deep Type Inference", () => {
 		const authPlugin: ServeXPlugin<{}, AuthEnv> = {
 			name: "auth-plugin",
 			setup(app) {
-				app.use(async (c: any, next) => {
+				app.use(async (c, next) => {
 					c.set("user", { id: "123", role: "admin" });
 					await next();
 				});
-				return app as any;
+				return app;
 			},
 		};
 

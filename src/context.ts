@@ -210,11 +210,10 @@ export interface Context<
 	 * @param key The variable key.
 	 * @param value The value to store.
 	 */
-	set<Key extends keyof E["Variables"]>(
-		key: Key,
-		value: E["Variables"][Key],
+	set<Key>(
+		key: Key extends keyof E["Variables"] ? Key : string,
+		value: Key extends keyof E["Variables"] ?  E["Variables"][Key] : unknown,
 	): void;
-	set(key: string, value: unknown): void;
 
 	/**
 	 * Retrieves a value from the request-scoped variables map.

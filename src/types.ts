@@ -3,8 +3,8 @@ import type { Context } from "./context";
 import type { HttpException } from "./http-exception";
 import type { StatusCode } from "./http-status";
 import type {
-	ValidationTarget,
-	ValidatorMiddleware,
+    ValidationTarget,
+    ValidatorMiddleware,
 } from "./middlewares/validator";
 import type { RouterType } from "./router/adapter";
 import type { AbsolutePath, ExtractUrl } from "./router/types";
@@ -20,13 +20,13 @@ export interface Env {
 
 export type NextFunction = () => Promise<Response | void>;
 
-export type Handler<C extends Context = Context, R = Response> = (
+export type Handler<C = Context, R = Response> = (
 	ctx: C,
 	next: NextFunction,
 ) => Promise<R | void> | R | void;
 
 /** Alias kept for clarity at middleware registration sites. */
-export type MiddlewareHandler<C extends Context = Context> = Handler<C>;
+export type MiddlewareHandler<C = Context> = Handler<C>;
 
 export interface HTMLBundlelike {
 	index: string;
@@ -41,25 +41,25 @@ export type InlineHandler =
 	| Response
 	| HTMLBundlelike;
 
-export type InternalHandler<C extends Context = Context, R = Response> =
+export type InternalHandler<C = Context, R = Response> =
 	| Handler<C, R>
 	| InlineHandler;
 
 // ── Hook Types ────────────────────────────────────────────────────────────────
 
 /** Lifecycle hook — no response argument (onRequest, onBeforeHandle, onResponse). */
-export type HookHandler<C extends Context = Context> = (
+export type HookHandler<C = Context> = (
 	ctx: C,
 ) => void | Promise<void> | Response | Promise<Response>;
 
 /** Lifecycle hook with the outgoing response (onAfterHandle). */
-export type AfterHandleHook<C extends Context = Context> = (
+export type AfterHandleHook<C = Context> = (
 	ctx: C,
 	response: Response,
 ) => void | Promise<void> | Response | Promise<Response>;
 
 /** Lifecycle hook for errors (onError). */
-export type ErrorHook<C extends Context = Context> = (
+export type ErrorHook<C = Context> = (
 	error: HttpException | Error,
 	ctx: C,
 ) => void | Promise<void> | Response | Promise<Response>;
@@ -79,7 +79,7 @@ export interface TraceEvent {
 
 export type TraceListener = (event: TraceEvent) => void | Promise<void>;
 
-export interface TraceAPI<C extends Context = Context> {
+export interface TraceAPI<C = Context> {
 	context: C;
 	onRequest(listener: TraceListener): void;
 	onBeforeHandle(listener: TraceListener): void;
@@ -241,10 +241,10 @@ export interface ServerOptions<B extends string = "/"> {
 
 export interface ServeXPlugin<PluginSchema = {}, PluginEnv extends Env = Env> {
 	name: string;
-	setup<E extends Env, S, B extends string>(
-		app: ServeXRouter<E, S, B>,
+	setup(
+		app: ServeXRouter<PluginEnv, PluginSchema>,
 		prefix: string,
-	): ServeXRouter<E & PluginEnv, S & PluginSchema, B>;
+	): typeof app;
 }
 
 // ── ServeXRouter ──────────────────────────────────────────────────────────────
@@ -326,9 +326,9 @@ export interface ServeXRouter<
 	>;
 
 	use(
-		path: string | MiddlewareHandler<Context>,
-		...middlewares: MiddlewareHandler<Context>[]
-	): this;
+		path: MiddlewareHandler<Context<E>>,
+		...middlewares: MiddlewareHandler<Context<E>>[]
+	): ServeXRouter<E, S, B>;
 
 	// ── GET ───────────────────────────────────────────────────────────────────
 

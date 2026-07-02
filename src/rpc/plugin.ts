@@ -1,9 +1,8 @@
 import { HttpException } from "../http-exception";
-import type { Env, JSONValue, ServeXRouter } from "../types";
+import type { JSONValue, } from "../types";
 import { composeMiddlewares } from "./middleware";
 import { type CompileOptions, compileRoutes } from "./router";
 import type {
-	InferClientFromRegistry,
 	RPCContext,
 	RPCPluginInstance,
 } from "./types";
@@ -18,10 +17,7 @@ export function rpc<R extends Record<string, unknown>>(
 	return {
 		name: "servex-rpc",
 		registry,
-		setup: <E extends Env, S, B extends string>(
-			app: ServeXRouter<E, S, B>,
-			prefix: string,
-		) => {
+		setup: (app, prefix) => {
 			const routeMap = compileRoutes(registry, { ...options, prefix });
 
 			for (const route of routeMap.values()) {
@@ -95,7 +91,7 @@ export function rpc<R extends Record<string, unknown>>(
 				});
 			}
 
-			return app as ServeXRouter<E, S & InferClientFromRegistry<R>, B>;
+			return app;
 		},
 	};
 }
