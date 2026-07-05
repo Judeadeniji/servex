@@ -567,4 +567,11 @@ export interface ServeXRouter<
 		options: string | number | Partial<Serve>,
 		callback?: ListenCallback,
 	): Server;
+
+	/**
+	 * Compile the current router into a single optimized handler function.
+	 * This is used internally for AOT/JIT compilation, but can also be called
+	 * manually to produce a single handler function for use in other frameworks.
+	 */
+	compile(): Omit<this, "compile">;
 }

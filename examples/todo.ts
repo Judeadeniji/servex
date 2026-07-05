@@ -6,7 +6,6 @@ interface Todo {
 	id: string;
 	title: string;
 	completed: boolean;
-	// biome-ignore lint/suspicious/noExplicitAny: c
 	[key: string]: any;
 }
 
@@ -88,7 +87,7 @@ export const app = createServer()
 
 		todos.delete(id);
 		return new Response(null, { status: 204 });
-	});
+	}).compile();
 
 export type App = typeof app;
 // Start the server using Bun.serve
