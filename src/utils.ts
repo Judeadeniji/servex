@@ -6,6 +6,7 @@ export async function waitUntil(promise: Promise<unknown>) {
 
 export const SERVEX_REQUEST_ID = Symbol("ServeXRequestId");
 export const SERVEX_TRACE = Symbol("ServeXTrace");
+export const SERVEX_TRACERS = Symbol("ServeXTracers");
 
 export const SUPPORTED_METHODS = [
 	"get",

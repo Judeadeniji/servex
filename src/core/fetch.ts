@@ -1,20 +1,15 @@
-import { compileHandlerChain } from "../compiler";
+import { compileRouteLifecycle } from "../compiler";
 import { type Context, createContext } from "../context";
 import { HttpException } from "../http-exception";
 import type { RouterAdapter } from "../router/adapter";
 import type { MatchedRoute } from "../router/base";
-import {
-    createTracer,
-    executeTracePhase,
-    executeTracePhaseSingle,
-} from "../trace";
+import { executeTracePhaseSingle } from "../trace";
 import type {
     Handler,
     Hooks,
     Method
 } from "../types";
-import { SERVEX_REQUEST_ID, randomId } from "../utils";
-import { executeHandlers } from "./response";
+import { SERVEX_REQUEST_ID, SERVEX_TRACERS } from "../utils";
 
 const DEFAULT_ENV = typeof process !== "undefined" ? process.env : {};
 
@@ -50,17 +45,28 @@ function resolveRouteParams(
 // ── Executor cache ────────────────────────────────────────────────────────────
 
 /**
- * Returns the cached compiled executor for a matched route, compiling it on
- * first access when JIT is enabled.  Called once per route across all
- * requests — subsequent requests read directly from `route.store.executor`.
+ * Returns the cached monolithic JIT executor for a matched route, compiling
+ * it on first access.  The executor includes the full lifecycle — onRequest,
+ * onBeforeHandle, middlewares, handlers, onAfterHandle, onError, and trace —
+ * all unrolled into a single async function with no dynamic dispatch.
+ *
+ * For 404 routes we compile a fresh anonymous executor each time (no store
+ * to cache against), but 404s are not on the hot path.
+ *
+ * Key fix vs previous version: matched routes are compiled with the global
+ * `middlewares` array included so they aren't silently dropped.
  */
 function getOrCompileExecutor(
-	route: MatchedRoute,
-	jit: boolean,
-):
-	| ((context: Context) => Response | Promise<Response | undefined> | undefined)
-	| undefined {
-	if (!jit) return undefined;
+	route: MatchedRoute | null,
+	middlewares: Handler<Context>[],
+	hooks: Hooks,
+): (context: Context) => Response | Promise<Response | undefined> | undefined {
+	if (!route || !route.matched) {
+		// 404 path: route.handlers is empty, so we must run global middlewares.
+		// The router's pushMiddlewares only embeds into registered route nodes —
+		// unmatched paths get no middleware from the router, so we supply them here.
+		return compileRouteLifecycle([], middlewares, hooks);
+	}
 
 	const cached = (route.executor ?? route.store?.executor) as (
 		context: Context,
@@ -71,7 +77,10 @@ function getOrCompileExecutor(
 		Array.isArray(route.handlers) ? route.handlers : [route.handlers]
 	) as Handler<Context>[];
 
-	const executor = compileHandlerChain(handlers);
+	// For matched routes, the router's pushMiddlewares() has already prepended
+	// global middlewares into route.handlers at registration time — do NOT also
+	// pass `middlewares` or they'll execute twice per request.
+	const executor = compileRouteLifecycle(handlers, [], hooks);
 	if (route.store) route.store.executor = executor;
 	route.executor = executor;
 	return executor;
@@ -86,9 +95,6 @@ function getOrCompileExecutor(
  * - `HttpException` instances are serialised via their own `getResponse()`.
  * - All other errors produce a 500 JSON body; when `debug` is true the message
  *   and stack trace are included.
- *
- * Replaces the former `sharedResolveError` (fast path) and the inline JSON
- * object construction (slow path) which produced different response shapes.
  */
 function resolveErrorResponse(error: unknown, debug: boolean): Response {
 	if (error instanceof HttpException) return error.getResponse();
@@ -184,36 +190,29 @@ export interface ServeXExecutionContext {
 // ── baseFetch ─────────────────────────────────────────────────────────────────
 
 /**
- * Core request dispatcher.
+ * Core request dispatcher — now a pure JIT path.
  *
- * Architecture (after refactor):
+ * Architecture:
  *
  * ```
  * baseFetch()
  *   │
- *   ├─ [zero hooks, no trace]  ──► fast path (may return sync Response)
- *   │     match → context → execute → finalize
+ *   ├─ 405 early return (sync, no allocation)
  *   │
- *   └─ [any hook or trace]  ──► full async path (one flat function)
- *         onRequest → match → 404/middlewares → onBeforeHandle
- *         → execute → onAfterHandle
- *         catch → onError → resolveErrorResponse
- *         finally → schedulePostResponse
+ *   ├─ createContext
+ *   │
+ *   ├─ getOrCompileExecutor  (cached after first request per route)
+ *   │     └─ compileRouteLifecycle  ← full lifecycle in one JIT function:
+ *   │           onRequest → onBeforeHandle → middlewares+handlers
+ *   │           → onAfterHandle → catch → onError
+ *   │
+ *   └─ finalize  (markFinished + schedulePostResponse for onResponse/trace)
  * ```
  *
- * Key differences from the previous implementation:
- * - No `baseFetch`/`baseFetchSlow` split — one function, two internal paths.
- * - Hook presence is checked per-phase with length guards, not as a global
- *   gate that forces ALL requests through an async path.
- * - No `executeTracePhaseWithArgs` generic wrapper — trace runs via the
- *   typed `runWithTrace` helper called only at phases that have listeners.
- * - The `jit` boolean is used once (in `getOrCompileExecutor`) not threaded
- *   through 4 layers of function calls.
- * - Error serialisation is unified: `resolveErrorResponse` replaces both
- *   `sharedResolveError` and the inline JSON construction in the slow path,
- *   which produced different response shapes.
- * - Post-response uses `setImmediate` (Bun/Node) or `Promise.resolve().then`
- *   (edge) instead of a raw `.catch`, mirroring Elysia's approach.
+ * There is no longer a `fullRequestPath` slow path.  The JIT compiler emits
+ * the appropriate code for every combination of hooks/trace/middlewares at
+ * route-compile time, so all requests — with or without hooks — flow through
+ * the same single executor function.
  */
 export function baseFetch(
 	// @ts-ignore
@@ -229,346 +228,126 @@ export function baseFetch(
 	debug: boolean = false,
 	jit: boolean = true,
 ): Response | Promise<Response> {
-	const onReqLen = hooks.onRequest.length;
-	const onBeforeLen = hooks.onBeforeHandle.length;
-	const onAfterLen = hooks.onAfterHandle.length;
-	const onErrLen = hooks.onError.length;
-	const traceLen = hooks.trace.length;
+	// ── 1. Route match ────────────────────────────────────────────────────────
+	const route = router.match(method, pathname);
 
-	// ── Fast path ─────────────────────────────────────────────────────────────
-	// Zero lifecycle hooks and no trace → stay synchronous when possible.
-	// This is the common case for high-throughput routes.
-	if (
-		onReqLen === 0 &&
-		onBeforeLen === 0 &&
-		onAfterLen === 0 &&
-		onErrLen === 0 &&
-		traceLen === 0
-	) {
-		const route = router.match(method, pathname);
-
-		if (!route?.matched) {
-			// Unmatched with global middlewares → delegate to full path
-			// so middlewares can handle the request (e.g. a catch-all logger).
-			if (middlewares.length > 0) {
-				return fullRequestPath(
-					router,
-					request,
-					method,
-					pathname,
-					middlewares,
-					hooks,
-					envBindings,
-					executionCtx,
-					debug,
-					jit,
-					onReqLen,
-					onBeforeLen,
-					onAfterLen,
-					onErrLen,
-					traceLen,
-				);
-			}
-			if (route?.is405)
-				return new Response("Method Not Allowed", { status: 405 });
-			return new Response("Not Found", { status: 404 });
-		}
-
-		const executor = getOrCompileExecutor(route, jit);
-		const handlers = executor
-			? undefined
-			: ((Array.isArray(route.handlers)
-					? route.handlers
-					: [route.handlers]) as Handler<Context>[]);
-
-		const context: Context | undefined = createContext(
-			request,
-			envBindings ?? DEFAULT_ENV,
-			resolveRouteParams(route),
-			executionCtx,
-			debug,
-		);
-
-		try {
-			const res = executor
-				? executor(context)
-				: executeHandlers(context, handlers!);
-
-			if (res instanceof Promise) {
-				return res
-					.then((r) => {
-						// JIT compiler may return Error instances as values
-						const response =
-							r instanceof Response
-								? r
-								: (r as unknown) instanceof Error
-									? resolveErrorResponse(r as unknown as Error, debug)
-									: new Response("Not Found", { status: 404 });
-						context!.finalResponse = response;
-						schedulePostResponse(
-							() => executePostProcess(hooks, context!),
-							executionCtx,
-						);
-						return response;
-					})
-					.catch((error) => {
-						const response = resolveErrorResponse(error, debug);
-						context!.finalResponse = response;
-						schedulePostResponse(
-							() => executePostProcess(hooks, context!),
-							executionCtx,
-						);
-						return response;
-					});
-			}
-
-			// JIT compiler may return Error instances as values
-			const response =
-				res instanceof Response
-					? res
-					: (res as unknown) instanceof Error
-						? resolveErrorResponse(res, debug)
-						: new Response("Not Found", { status: 404 });
-			context.finalResponse = response;
-			schedulePostResponse(
-							() => executePostProcess(hooks, context!),
-							executionCtx,
-						);
-			return response;
-		} catch (error) {
-			const response = resolveErrorResponse(error, debug);
-			context.finalResponse = response;
-			schedulePostResponse(
-							() => executePostProcess(hooks, context!),
-							executionCtx,
-						);
-			return response;
-		}
+	if (!route?.matched && route?.is405) {
+		return new Response("Method Not Allowed", { status: 405 });
 	}
 
-	// ── Full path (any hook or trace present) ──────────────────────────────────
-	return fullRequestPath(
-		router,
+	// ── 2. Context ────────────────────────────────────────────────────────────
+	const context = createContext(
 		request,
-		method,
-		pathname,
-		middlewares,
-		hooks,
-		envBindings,
+		envBindings ?? DEFAULT_ENV,
+		route ? resolveRouteParams(route) : null,
 		executionCtx,
 		debug,
-		jit,
-		onReqLen,
-		onBeforeLen,
-		onAfterLen,
-		onErrLen,
-		traceLen,
 	);
-}
 
-// ── Full request path ─────────────────────────────────────────────────────────
-
-async function fullRequestPath(
-	router: RouterAdapter,
-	request: Request,
-	method: Method,
-	pathname: string,
-	middlewares: Handler<Context>[],
-	hooks: Hooks,
-	envBindings: Record<string, unknown> | undefined,
-	executionCtx: ServeXExecutionContext | undefined,
-	debug: boolean,
-	jit: boolean,
-	onReqLen: number,
-	onBeforeLen: number,
-	onAfterLen: number,
-	onErrLen: number,
-	traceLen: number,
-): Promise<Response> {
-	const hasTrace = traceLen > 0;
-
-	let response: Response | undefined;
-	let context: Context | undefined;
-	let tracers: any[] | undefined;
-
-	try {
-		// ── 1. Route match (early 405) ─────────────────────────────────────────
-		const route = router.match(method, pathname);
-		if (!route?.matched && route?.is405) {
-			return new Response("Method Not Allowed", { status: 405 });
-		}
-
-		// ── 2. Context ─────────────────────────────────────────────────────────
-		context = createContext(
-			request,
-			envBindings ?? DEFAULT_ENV,
-			route ? resolveRouteParams(route) : null,
-			executionCtx,
-			debug,
-		);
-
-		let contextId: string | number = 0;
-		if (hasTrace) {
-			contextId = randomId();
-			(context as any)[SERVEX_REQUEST_ID] = contextId;
-			tracers = hooks.trace.map(t => createTracer(t as any)(context!));
-		}
-
-		// ── 3. onRequest ───────────────────────────────────────────────────────
-		if (onReqLen > 0 || hasTrace) {
-			const res = hasTrace
-				? await executeTracePhase(tracers!, "request", hooks.onRequest, async (hook) => {
-						const r = hook(context!);
-						const result = r instanceof Promise ? await r : r;
-						if (result instanceof Response) return result;
-				  }, contextId)
-				: await (async () => {
-						for (let i = 0; i < onReqLen; i++) {
-							const r = hooks.onRequest[i](context!);
-							const result = r instanceof Promise ? await r : r;
-							if (result instanceof Response) return result;
-						}
-				  })();
-			
-			if (res instanceof Response) return res;
-		}
-
-		// ── 4. 404 / middlewares ───────────────────────────────────────────────
-		if (!route?.matched) {
-			const handlePhase = async () => {
-				if (middlewares.length > 0) {
-					const r = await executeHandlers(context!, middlewares);
-					return r ?? new Response("Not Found", { status: 404 });
-				}
-				return new Response("Not Found", { status: 404 });
-			};
-
-			response = hasTrace
-				? await executeTracePhaseSingle(tracers!, "handle", handlePhase, contextId)
-				: await handlePhase();
-
-			if (onAfterLen > 0 || hasTrace) {
-				hasTrace
-					? await executeTracePhase(tracers!, "afterHandle", hooks.onAfterHandle, async (hook) => {
-							const r = hook(context!, response!);
-							const result = r instanceof Promise ? await r : r;
-							if (result instanceof Response) response = result;
-					  }, contextId)
-					: await (async () => {
-							for (let i = 0; i < onAfterLen; i++) {
-								const r = hooks.onAfterHandle[i](context!, response!);
-								const result = r instanceof Promise ? await r : r;
-								if (result instanceof Response) response = result;
-							}
-					  })();
-			}
-			return response!;
-		}
-
-		// ── 5. onBeforeHandle ──────────────────────────────────────────────────
-		if (onBeforeLen > 0 || hasTrace) {
-			const res = hasTrace
-				? await executeTracePhase(tracers!, "beforeHandle", hooks.onBeforeHandle, async (hook) => {
-						const r = hook(context!);
-						const result = r instanceof Promise ? await r : r;
-						if (result instanceof Response) return result;
-				  }, contextId)
-				: await (async () => {
-						for (let i = 0; i < onBeforeLen; i++) {
-							const r = hooks.onBeforeHandle[i](context!);
-							const result = r instanceof Promise ? await r : r;
-							if (result instanceof Response) return result;
-						}
-				  })();
-			if (res instanceof Response) return res;
-		}
-
-		// ── 6. Execute handlers ────────────────────────────────────────────────
-		const executor = getOrCompileExecutor(route, jit);
-		const handlers = executor
-			? undefined
-			: ((Array.isArray(route.handlers)
-					? route.handlers
-					: [route.handlers]) as Handler<Context>[]);
-
-		const handlePhase = async () => {
-			const r = executor
-				? await executor(context!)
-				: await executeHandlers(context!, handlers!);
-			if (r instanceof Error) throw r;
-			return r instanceof Response ? r : new Response("Not Found", { status: 404 });
-		};
-
-		response = hasTrace
-			? await executeTracePhaseSingle(tracers!, "handle", handlePhase, contextId)
-			: await handlePhase();
-
-		// ── 7. onAfterHandle ───────────────────────────────────────────────────
-		if (onAfterLen > 0 || hasTrace) {
-			 hasTrace
-				? await executeTracePhase(tracers!, "afterHandle", hooks.onAfterHandle, async (hook) => {
-						const r = hook(context!, response!);
-						const result = r instanceof Promise ? await r : r;
-						if (result instanceof Response) response = result;
-				  }, contextId)
-				: await (async () => {
-						for (let i = 0; i < onAfterLen; i++) {
-							const r = hooks.onAfterHandle[i](context!, response!);
-							const result = r instanceof Promise ? await r : r;
-							if (result instanceof Response) response = result;
-						}
-				  })();
-		}
-	} catch (error) {
-		const contextId = context ? (context as any)[SERVEX_REQUEST_ID] || 0 : 0;
-		const hasErrListeners =
-			context && (onErrLen > 0 || hasTrace);
-			
-		if (hasErrListeners) {
-			const phase = async () => {
-				for (let i = 0; i < onErrLen; i++) {
-					const r = hooks.onError[i](error as Error, context!);
-					const result = r instanceof Promise ? await r : r;
-					if (result instanceof Response) return result;
-				}
-			};
-
-			const errRes = hasTrace
-				? await executeTracePhase(tracers!, "error", hooks.onError, async (hook) => {
-						const r = hook(error as Error, context!);
-						const result = r instanceof Promise ? await r : r;
-						if (result instanceof Response) return result;
-				  }, contextId)
-				: await phase();
-
-			if (errRes instanceof Response) {
-				response = errRes;
-			}
-		}
-
-		if (!response) {
-			response = resolveErrorResponse(error, debug);
-		}
-	} finally {
-		if (context) {
-			if (response) context.finalResponse = response;
-
-			const capturedTracers = tracers;
-			const needsPostProcess =
-				hooks.onResponse.length > 0 ||
-				!!context.deferred ||
-				(hasTrace && capturedTracers);
-
-			if (needsPostProcess) {
-				schedulePostResponse(
-					() => executePostProcess(hooks, context!, capturedTracers),
-					executionCtx,
-				);
-			}
-		}
-
-		tracers = undefined;
+	// ── 3. Non-JIT fallback (aot: false) ─────────────────────────────────────
+	// When JIT is disabled we still need to run the full lifecycle but without
+	// the compiled executor.  We reuse the no-JIT path from the old
+	// fullRequestPath by compiling a one-shot executor (not cached).  This is
+	// intentionally slower — it's the opt-out path.
+	if (!jit) {
+		return noJitPath(route, context, middlewares, hooks, executionCtx, debug);
 	}
 
-	return response!;
+	// ── 4. JIT executor ───────────────────────────────────────────────────────
+	const executor = getOrCompileExecutor(route, middlewares, hooks);
+
+	const finalize = (r: Response | undefined): Response => {
+		const finalRes = r instanceof Response
+			? r
+			: r instanceof Error
+				? resolveErrorResponse(r as Error, debug)
+				: new Response("Not Found", { status: 404 });
+		context.finalResponse = finalRes;
+		const needsPost = hooks.onResponse.length > 0 || !!context.deferred || hooks.trace.length > 0;
+		if (needsPost) {
+			schedulePostResponse(
+				() => executePostProcess(hooks, context, (context as any)[SERVEX_TRACERS]),
+				executionCtx,
+			);
+		} else {
+			context.markFinished();
+		}
+		return finalRes;
+	};
+
+	try {
+		const res = executor(context);
+
+		if (res instanceof Promise) {
+			return res.then(finalize).catch((error) => {
+				const r = resolveErrorResponse(error, debug);
+				context.finalResponse = r;
+				schedulePostResponse(
+					() => executePostProcess(hooks, context, (context as any)[SERVEX_TRACERS]),
+					executionCtx,
+				);
+				return r;
+			});
+		}
+
+		return finalize(res);
+	} catch (error) {
+		const r = resolveErrorResponse(error, debug);
+		context.finalResponse = r;
+		schedulePostResponse(
+			() => executePostProcess(hooks, context, (context as any)[SERVEX_TRACERS]),
+			executionCtx,
+		);
+		return r;
+	}
+}
+
+// ── No-JIT path ───────────────────────────────────────────────────────────────
+
+/**
+ * Fallback for `aot: false`.  Compiles a one-shot (uncached) lifecycle
+ * executor and runs it.  Intentionally not optimised — this path is for
+ * debugging and compatibility testing only.
+ */
+async function noJitPath(
+	route: MatchedRoute | null,
+	context: Context,
+	middlewares: Handler<Context>[],
+	hooks: Hooks,
+	executionCtx: ServeXExecutionContext | undefined,
+	debug: boolean,
+): Promise<Response> {
+	// Compile a fresh (uncached) executor every request — the whole point of
+	// aot:false is to skip caching for debugging purposes.
+	const executor = compileRouteLifecycle(
+		route?.matched
+			? (Array.isArray(route.handlers) ? route.handlers : [route.handlers]) as Handler<Context>[]
+			: [],
+		middlewares,
+		hooks,
+	);
+
+	let response: Response | undefined;
+	try {
+		const r = await executor(context);
+		response = r instanceof Response
+			? r
+			: r instanceof Error
+				? resolveErrorResponse(r as Error, debug)
+				: new Response("Not Found", { status: 404 });
+	} catch (error) {
+		response = resolveErrorResponse(error, debug);
+	}
+
+	context.finalResponse = response;
+	const needsPost = hooks.onResponse.length > 0 || !!context.deferred || hooks.trace.length > 0;
+	if (needsPost) {
+		schedulePostResponse(
+			() => executePostProcess(hooks, context, (context as any)[SERVEX_TRACERS]),
+			executionCtx,
+		);
+	} else {
+		context.markFinished();
+	}
+	return response;
 }

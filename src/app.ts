@@ -1,7 +1,7 @@
 import type { ListenCallback, Serve, Server } from "./adapter/server";
 import type { ServeXAdapter } from "./adapter/types";
 import { WebStandardAdapter } from "./adapter/web-standard";
-import { compileHandlerChain } from "./compiler";
+import { compileRouteLifecycle } from "./compiler";
 import type { Context } from "./context";
 import type { ServeXExecutionContext } from "./core/fetch";
 import { baseFetch } from "./core/fetch";
@@ -373,10 +373,12 @@ export class ServeXApp<
 				const matched = this.routerAdapter.match(method, route.path);
 				if (matched?.handlers && matched.store) {
 					if (!matched.store.executor) {
-						matched.store.executor = compileHandlerChain(
+						matched.store.executor = compileRouteLifecycle(
 							Array.isArray(matched.handlers)
 								? matched.handlers
 								: [matched.handlers],
+							[],
+							this.hooks as unknown as Hooks<Env>,
 						);
 					}
 				}
