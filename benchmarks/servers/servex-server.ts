@@ -57,5 +57,6 @@ const app = createServer({
 	.get("/assets/*path", (_ctx) => new Response("file"))
 	.get("/api/legacy/*path", (_ctx) => new Response("legacy"));
 
+app.compile();
 Bun.serve({ port: PORT, fetch: app.fetch, static: app.static });
 console.log(`[servex] listening on :${PORT}`);
