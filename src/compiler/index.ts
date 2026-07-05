@@ -5,79 +5,69 @@ import { randomId, SERVEX_REQUEST_ID, SERVEX_TRACERS } from "../utils";
 import { type Introspect, introspect } from "./introspect";
 
 /**
- * Generates flat sequential code for a chain of handlers.
+ * ── AOT CONTRACT ────────────────────────────────────────────────────────────
  *
- * For handlers that accept a `next` argument (arity > 1) we emit a
- * named `async function dispatch_N()` that holds the rest of the chain.
- * This lets V8 JIT-compile each sub-chain independently and avoids the
- * allocation cost of an anonymous IIFE on every request.
+ * This compiler statically classifies every handler/hook as one of:
  *
- * For handlers without `next`, we just call them and await the result
- * inline — no extra closure, no extra stack frame.
+ *   - "async"  → detected via `Object.prototype.toString.call(fn) ===
+ *                "[object AsyncFunction]"`. We know with certainty that
+ *                calling it returns a native Promise, so we `await` it
+ *                unconditionally and skip the `instanceof Promise` guard.
  *
- * `indent` controls the leading whitespace so the output can be embedded
- * cleanly at any nesting level.
- */
-function buildLayer(
-	j: number,
-	handlers: InternalHandler[],
-	indent: string,
-	resultVar: string,
-	breakLabel: string,
-): string {
-	if (j >= handlers.length) {
-		return `${indent}${resultVar} = undefined;\n${indent}break ${breakLabel};\n`;
-	}
+ *   - "sync"   → everything else. We assume (and require, as a contract) that
+ *                a function not declared `async` never manually returns a
+ *                thenable/Promise. If the ENTIRE route is sync-classified
+ *                (no handler/hook is async, no `next()` chaining is used),
+ *                we generate a fully synchronous compiled function — no
+ *                `async` keyword, no `await`, no Promise machinery at all.
+ *
+ * This is the same tradeoff Elysia's macro compiler makes: static classification
+ * buys real speed (no instanceof-Promise branch, no microtask ticks, no
+ * Promise wrapper allocation on the hot path) in exchange for a documented
+ * contract instead of fully dynamic runtime detection. If a "sync" handler
+ * returns a Promise anyway, behavior is undefined in sync-fast-path routes
+ * (it will fail the Response/Error checks and fall through to 404) — this is
+ * intentional and matches real-world macro-AOT frameworks, not an oversight.
+ *
+ * Routes that use `next()`-based middleware always compile through the async
+ * path (chaining semantics need real await/Promise support to be correct),
+ * but even there, each individual handler still gets the async/sync
+ * classification treatment above.
+ * ────────────────────────────────────────────────────────────────────────── */
 
-	const handler = handlers[j];
-	const needsNext = typeof handler === "function" && handler.length > 1;
-	let code = "";
+function isAsyncFn(fn: unknown): boolean {
+	return (
+		typeof fn === "function" &&
+		Object.prototype.toString.call(fn) === "[object AsyncFunction]"
+	);
+}
 
-	if (needsNext) {
-		// Named async function for the rest of the chain — V8 can optimize this
-		// independently because it has a stable identity and shape.
-		code += `${indent}async function dispatch_${j}() {\n`;
-		// The inner chain returns (not break), so use a simple return-based sub-builder
-		code += buildLayerReturn(j + 1, handlers, `${indent}  `);
-		code += `${indent}}\n`;
+function handlerNeedsNext(h: InternalHandler): boolean {
+	return typeof h === "function" && (h as Function).length > 1;
+}
 
-		code += `${indent}let nextCalled_${j} = false;\n`;
-		code += `${indent}let nextPromise_${j};\n`;
-		code += `${indent}const next_${j} = () => {\n`;
-		code += `${indent}  if (nextCalled_${j}) throw new Error("next() called multiple times");\n`;
-		code += `${indent}  nextCalled_${j} = true;\n`;
-		code += `${indent}  nextPromise_${j} = dispatch_${j}();\n`;
-		code += `${indent}  return nextPromise_${j};\n`;
-		code += `${indent}};\n`;
-
-		code += `${indent}let res_${j} = deps.handlers[${j}](context, next_${j});\n`;
-		code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
-		// If the middleware returned a Response/Error (including via `return await next()`
-		// when the sub-chain produced one), use it directly — no second await needed.
-		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) {\n`;
-		code += `${indent}  ${resultVar} = res_${j}; break ${breakLabel};\n`;
-		code += `${indent}}\n`;
-		// nextCalled_N implies nextPromise_N is set (they're assigned in the same tick).
-		// Only re-await when the middleware didn't return next()'s value (e.g. fire-and-forget).
-		code += `${indent}if (nextCalled_${j}) {\n`;
-		code += `${indent}  ${resultVar} = await nextPromise_${j}; break ${breakLabel};\n`;
-		code += `${indent}}\n`;
-		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
-	} else {
-		code += `${indent}let res_${j} = deps.handlers[${j}](context);\n`;
-		code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
-		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) {\n`;
-		code += `${indent}  ${resultVar} = res_${j}; break ${breakLabel};\n`;
-		code += `${indent}}\n`;
-		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
-	}
-
-	return code;
+/** Local variable name for handler at index j, hoisted once per compiled route. */
+function hv(j: number): string {
+	return `h${j}`;
 }
 
 /**
- * Builds a return-style (not break-style) chain for use inside dispatch_N
- * sub-functions.
+ * Emits `const [h0, h1, ...] = deps.handlers;` — replaces N runtime
+ * `deps.handlers[j]` property+index lookups per request with N local
+ * variable reads, resolved once when the route is compiled.
+ */
+function buildHandlerHoist(handlers: InternalHandler[]): string {
+	if (handlers.length === 0) return "";
+	const names = handlers.map((_, i) => hv(i)).join(", ");
+	return `  const [${names}] = deps.handlers;\n`;
+}
+
+/**
+ * Builds a return-style (not break-style) chain body, used inside the
+ * top-level `restFrom_N` dispatcher functions (see buildDispatchers).
+ * These functions are compiled exactly ONCE per route — not once per
+ * request — because they take `context` as an explicit parameter instead
+ * of closing over it.
  */
 function buildLayerReturn(
 	j: number,
@@ -89,32 +79,41 @@ function buildLayerReturn(
 	}
 
 	const handler = handlers[j];
-	const needsNext = typeof handler === "function" && handler.length > 1;
+	const needsNext = handlerNeedsNext(handler);
+	const async_ = isAsyncFn(handler);
+	const h = hv(j);
 	let code = "";
 
 	if (needsNext) {
-		code += `${indent}async function dispatch_${j}() {\n`;
-		code += buildLayerReturn(j + 1, handlers, `${indent}  `);
-		code += `${indent}}\n`;
-
+		// Only `next_j` itself is allocated per-request (it must close over
+		// this call's `context` and its own `nextCalled`/`nextPromise` slots).
+		// `restFrom_{j+1}`, which it calls into, is a stable top-level function.
 		code += `${indent}let nextCalled_${j} = false;\n`;
 		code += `${indent}let nextPromise_${j};\n`;
 		code += `${indent}const next_${j} = () => {\n`;
 		code += `${indent}  if (nextCalled_${j}) throw new Error("next() called multiple times");\n`;
 		code += `${indent}  nextCalled_${j} = true;\n`;
-		code += `${indent}  nextPromise_${j} = dispatch_${j}();\n`;
+		code += `${indent}  nextPromise_${j} = restFrom_${j + 1}(context);\n`;
 		code += `${indent}  return nextPromise_${j};\n`;
 		code += `${indent}};\n`;
 
-		code += `${indent}let res_${j} = deps.handlers[${j}](context, next_${j});\n`;
-		code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
+		if (async_) {
+			code += `${indent}let res_${j} = await ${h}(context, next_${j});\n`;
+		} else {
+			code += `${indent}let res_${j} = ${h}(context, next_${j});\n`;
+			code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
+		}
+
 		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) return res_${j};\n`;
-		// nextCalled_N implies nextPromise_N — drop the redundant guard.
 		code += `${indent}if (nextCalled_${j}) return await nextPromise_${j};\n`;
 		code += `${indent}return undefined;\n`;
 	} else {
-		code += `${indent}let res_${j} = deps.handlers[${j}](context);\n`;
-		code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
+		if (async_) {
+			code += `${indent}let res_${j} = await ${h}(context);\n`;
+		} else {
+			code += `${indent}let res_${j} = ${h}(context);\n`;
+			code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
+		}
 		code += `${indent}return (res_${j} instanceof Response || res_${j} instanceof Error) ? res_${j} : undefined;\n`;
 	}
 
@@ -122,14 +121,98 @@ function buildLayerReturn(
 }
 
 /**
- * JIT compiles an array of handlers into a single flat async function.
- * This version uses a fully unrolled closure strategy (inspired by Elysia),
- * completely eliminating the recursive switch statement overhead.
+ * Emits top-level `restFrom_k` functions for every k that some handler's
+ * `next()` may jump to. These are compiled ONCE when the route is JIT'd,
+ * and reused for every request — no per-request function allocation for
+ * the "rest of the chain" the way the previous nested-closure design required.
+ */
+function buildDispatchers(handlers: InternalHandler[]): string {
+	let code = "";
+	// Walk backwards so each restFrom_k can forward-reference restFrom_{k+1}
+	// via function hoisting.
+	for (let k = handlers.length; k >= 1; k--) {
+		if (!handlerNeedsNext(handlers[k - 1])) continue;
+		code += `  async function restFrom_${k}(context) {\n`;
+		code += buildLayerReturn(k, handlers, "    ");
+		code += `  }\n`;
+	}
+	return code;
+}
+
+/**
+ * Break-style chain body for the entry segment (index 0..), embedded
+ * directly in the compiled route function so the first segment doesn't
+ * pay for an extra function call the way a dispatch-from-0 would.
  *
- * Why?
- * 1. Zero Switch Statements: Execution flows strictly sequentially.
- * 2. Zero Recursive Functions: No `dispatch` function needed.
- * 3. Monomorphic Next: Each `next_i` is a unique, statically defined closure heavily optimized by V8.
+ * `sync` indicates the whole route was classified as fully synchronous —
+ * in that mode we never emit `await` and never emit the defensive
+ * `instanceof Promise` fallback (see AOT CONTRACT above).
+ */
+function buildLayer(
+	j: number,
+	handlers: InternalHandler[],
+	indent: string,
+	resultVar: string,
+	breakLabel: string,
+	sync: boolean,
+): string {
+	if (j >= handlers.length) {
+		return `${indent}${resultVar} = undefined;\n${indent}break ${breakLabel};\n`;
+	}
+
+	const handler = handlers[j];
+	const needsNext = handlerNeedsNext(handler);
+	const async_ = isAsyncFn(handler);
+	const h = hv(j);
+	let code = "";
+
+	if (needsNext) {
+		// A next()-using layer always implies the async path (sync=false by
+		// construction — see caller), but we keep this branch defensive.
+		code += `${indent}let nextCalled_${j} = false;\n`;
+		code += `${indent}let nextPromise_${j};\n`;
+		code += `${indent}const next_${j} = () => {\n`;
+		code += `${indent}  if (nextCalled_${j}) throw new Error("next() called multiple times");\n`;
+		code += `${indent}  nextCalled_${j} = true;\n`;
+		code += `${indent}  nextPromise_${j} = restFrom_${j + 1}(context);\n`;
+		code += `${indent}  return nextPromise_${j};\n`;
+		code += `${indent}};\n`;
+
+		if (async_) {
+			code += `${indent}let res_${j} = await ${h}(context, next_${j});\n`;
+		} else {
+			code += `${indent}let res_${j} = ${h}(context, next_${j});\n`;
+			code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
+		}
+
+		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) { ${resultVar} = res_${j}; break ${breakLabel}; }\n`;
+		code += `${indent}if (nextCalled_${j}) { ${resultVar} = await nextPromise_${j}; break ${breakLabel}; }\n`;
+		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
+	} else if (sync) {
+		// Fully synchronous fast path: no await, no Promise guard, trust the contract.
+		code += `${indent}let res_${j} = ${h}(context);\n`;
+		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) { ${resultVar} = res_${j}; break ${breakLabel}; }\n`;
+		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
+	} else {
+		if (async_) {
+			code += `${indent}let res_${j} = await ${h}(context);\n`;
+		} else {
+			code += `${indent}let res_${j} = ${h}(context);\n`;
+			code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
+		}
+		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) { ${resultVar} = res_${j}; break ${breakLabel}; }\n`;
+		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
+	}
+
+	return code;
+}
+
+/**
+ * JIT compiles an array of handlers into a single flat function.
+ *
+ * If no handler uses `next()` chaining and none are `async`, this emits a
+ * fully synchronous function — zero Promise/microtask overhead. Otherwise
+ * it falls back to the async path with hoisted top-level dispatchers.
  */
 export function buildCompilerSource(
 	handlers: InternalHandler[],
@@ -139,11 +222,15 @@ export function buildCompilerSource(
 		return `return () => Promise.resolve(undefined);\n`;
 	}
 
-	let code = `  return async function(context) {\n`;
+	const anyNeedsNext = handlers.some(handlerNeedsNext);
+	const allSync = !anyNeedsNext && handlers.every((h) => !isAsyncFn(h));
 
-	// Eagerly trigger lazy initializations if we statically proved the handlers will use them.
-	// This warms up V8's hidden classes (shapes) upfront, ensuring the user's handler
-	// code runs against a fully stabilized object shape without inline cache misses.
+	let code = "";
+	code += buildHandlerHoist(handlers);
+	if (anyNeedsNext) code += buildDispatchers(handlers);
+
+	code += `  return ${allSync ? "" : "async "}function(context) {\n`;
+
 	if (inference.query) {
 		code += `    context.query();\n`;
 	}
@@ -153,7 +240,7 @@ export function buildCompilerSource(
 
 	code += `    let res;\n`;
 	code += `    handle_phase: {\n`;
-	code += buildLayer(0, handlers, "      ", "res", "handle_phase");
+	code += buildLayer(0, handlers, "      ", "res", "handle_phase", allSync);
 	code += `    }\n`;
 	code += `    return res;\n`;
 	code += `  };\n`;
@@ -178,13 +265,19 @@ export function compileHandlerChain(
 	return fn({ handlers });
 }
 
-// ── Monolithic Lifecycle JIT Compiler (Phase 1) ─────────────────────────────
+// ── Monolithic Lifecycle JIT Compiler ───────────────────────────────────────
 
 export interface LifecycleConfiguration {
 	handlers: InternalHandler[];
 	middlewares: InternalHandler[];
 	hooks: Hooks;
 	inference: Introspect.Inference;
+}
+
+/** Compile-time-safe literal for a hook's display name, baked into codegen. */
+function hookNameLiteral(fn: Function, fallbackIndex: number): string {
+	const name = fn.name || `anonymous_${fallbackIndex}`;
+	return JSON.stringify(name);
 }
 
 export function buildLifecycleSource(config: LifecycleConfiguration): string {
@@ -202,18 +295,25 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 		return `return () => Promise.resolve(new Response("Not Found", { status: 404 }));\n`;
 	}
 
-	// ── Fast path: no hooks, no trace ──────────────────────────────────────────
-	// Emit the leanest possible executor — no try/catch, no hook scaffolding.
-	// This is the common case for most routes and should be as fast as possible.
+	// ── Fast path: no hooks, no trace ──────────────────────────────────────
+	// Emit the leanest possible executor. If the chain is also fully sync
+	// (no next(), no async handlers), skip Promise machinery entirely.
 	if (!hasAnyHook) {
-		let code = `  return async function(context) {\n`;
+		const anyNeedsNext = allHandlers.some(handlerNeedsNext);
+		const allSync = !anyNeedsNext && allHandlers.every((h) => !isAsyncFn(h));
+
+		let code = "";
+		code += buildHandlerHoist(allHandlers);
+		if (anyNeedsNext) code += buildDispatchers(allHandlers);
+
+		code += `  return ${allSync ? "" : "async "}function(context) {\n`;
 
 		if (inference.query) code += `    context.query();\n`;
 		if (inference.headers) code += `    context.header();\n`;
 
 		code += `    let res;\n`;
 		code += `    handle_phase: {\n`;
-		code += buildLayer(0, allHandlers, "      ", "res", "handle_phase");
+		code += buildLayer(0, allHandlers, "      ", "res", "handle_phase", allSync);
 		code += `    }\n`;
 		code += `    if (res instanceof Error) throw res;\n`;
 		code += `    return res instanceof Response ? res : new Response("Not Found", { status: 404 });\n`;
@@ -221,8 +321,14 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 		return code;
 	}
 
-	// ── Full path: hooks and/or trace present ──────────────────────────────────
-	let code = `  return async function(context) {\n`;
+	// ── Full path: hooks and/or trace present ───────────────────────────────
+	let code = "";
+	code += buildHandlerHoist(allHandlers);
+
+	const anyNeedsNext = allHandlers.some(handlerNeedsNext);
+	if (anyNeedsNext) code += buildDispatchers(allHandlers);
+
+	code += `  return async function(context) {\n`;
 
 	if (hasTrace) {
 		code += `    const contextId = deps.randomId();\n`;
@@ -266,16 +372,26 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 		}
 
 		for (let i = 0; i < hooksArray.length; i++) {
+			const fn = hooksArray[i];
+			const async_ = isAsyncFn(fn);
+			// Name is invariant across requests — bake it in as a literal instead
+			// of recomputing `.name || fallback` on every single call.
+			const nameLiteral = hookNameLiteral(fn, i);
+
 			if (hasTrace) {
 				code += `        var crs = [];\n`;
 				code += `        const cp = performance.now();\n`;
 				code += `        for (let p = 0; p < prs.length; p++) {\n`;
-				code += `          crs.push(prs[p].resolveChild[${i}]({ id: contextId, event: "${eventName}", type: "begin", begin: cp, name: deps.hooks.${hookName}[${i}].name || "anonymous_${i}" }));\n`;
+				code += `          crs.push(prs[p].resolveChild[${i}]({ id: contextId, event: "${eventName}", type: "begin", begin: cp, name: ${nameLiteral} }));\n`;
 				code += `        }\n`;
 			}
 
-			code += `        let ret_${i} = deps.hooks.${hookName}[${i}](context${extraArg});\n`;
-			code += `        if (ret_${i} instanceof Promise) ret_${i} = await ret_${i};\n`;
+			if (async_) {
+				code += `        let ret_${i} = await deps.hooks.${hookName}[${i}](context${extraArg});\n`;
+			} else {
+				code += `        let ret_${i} = deps.hooks.${hookName}[${i}](context${extraArg});\n`;
+				code += `        if (ret_${i} instanceof Promise) ret_${i} = await ret_${i};\n`;
+			}
 
 			if (hasTrace) {
 				code += `        for (let c = 0; c < crs.length; c++) crs[c](null);\n`;
@@ -318,7 +434,11 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 		code += `        for (let p = 0; p < hprs.length; p++) hcrs.push(hprs[p].resolveChild[0]({ id: contextId, event: "handle", type: "begin", begin: hp, name: "handlers" }));\n`;
 	}
 
-	code += buildLayer(0, allHandlers, "        ", "res", "handle_phase");
+	// Always async=false-forced here (sync=false) because we're inside an
+	// async wrapper already; per-handler async detection inside buildLayer
+	// still skips the redundant instanceof-Promise check for declared-async
+	// handlers.
+	code += buildLayer(0, allHandlers, "        ", "res", "handle_phase", false);
 
 	code += `      }\n`;
 
@@ -352,15 +472,23 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 
 	if (hasOnError) {
 		for (let i = 0; i < hooks.onError.length; i++) {
+			const fn = hooks.onError[i];
+			const async_ = isAsyncFn(fn);
+			const nameLiteral = hookNameLiteral(fn, i);
+
 			if (hasTrace) {
 				code += `      var ecrs = [];\n`;
 				code += `      const ecp = performance.now();\n`;
 				code += `      for (let p = 0; p < eprs.length; p++) {\n`;
-				code += `        ecrs.push(eprs[p].resolveChild[${i}]({ id: contextId, event: "error", type: "begin", begin: ecp, name: deps.hooks.onError[${i}].name || "anonymous_${i}" }));\n`;
+				code += `        ecrs.push(eprs[p].resolveChild[${i}]({ id: contextId, event: "error", type: "begin", begin: ecp, name: ${nameLiteral} }));\n`;
 				code += `      }\n`;
 			}
-			code += `      let err_${i} = deps.hooks.onError[${i}](err, context);\n`;
-			code += `      if (err_${i} instanceof Promise) err_${i} = await err_${i};\n`;
+			if (async_) {
+				code += `      let err_${i} = await deps.hooks.onError[${i}](err, context);\n`;
+			} else {
+				code += `      let err_${i} = deps.hooks.onError[${i}](err, context);\n`;
+				code += `      if (err_${i} instanceof Promise) err_${i} = await err_${i};\n`;
+			}
 			if (hasTrace) {
 				code += `      for (let c = 0; c < ecrs.length; c++) ecrs[c](null);\n`;
 			}
@@ -391,7 +519,6 @@ export function compileRouteLifecycle(
 		(h) => typeof h === "function",
 	) as Handler[];
 
-	// Introspect all functions including hooks
 	const allFnsToInspect = [
 		...fns,
 		...hooks.onRequest,
