@@ -3,6 +3,17 @@ import type { Context, InternalHandler, MiddlewareHandler } from "../types";
 import type { HTTPMethod, IRouter, MatchedRoute, Route } from "./base";
 import { compileSonicTrieMatcher } from "./sonic-trie-jit";
 
+/** Whether a path-scoped middleware pattern matches a sanitized route path. */
+function middlewarePathMatches(mwPath: string, routePath: string): boolean {
+	if (mwPath === "*" || mwPath === "") return true;
+	if (mwPath.endsWith("/*")) {
+		const prefix = mwPath.slice(0, -2);
+		if (prefix === "") return true;
+		return routePath === prefix || routePath.startsWith(`${prefix}/`);
+	}
+	return routePath === mwPath || routePath.startsWith(`${mwPath}/`);
+}
+
 const createNoMatch = (is405: boolean): MatchedRoute => ({
 	matched: false,
 	method: undefined,
@@ -156,11 +167,7 @@ export class SonicRouter implements IRouter {
 		};
 
 		for (const pm of this.pathMiddlewares) {
-			if (
-				pm.path === "*" ||
-				pm.path === "" ||
-				sanitizedPath.startsWith(pm.path)
-			) {
+			if (middlewarePathMatches(pm.path, sanitizedPath)) {
 				node.middlewares.push(...pm.middlewares);
 			}
 		}
@@ -313,10 +320,7 @@ export class SonicRouter implements IRouter {
 		} else {
 			for (const method in this.routesByMethod) {
 				for (const node of this.routesByMethod[method]) {
-					if (
-						node.path === sanitized ||
-						node.path.startsWith(`${sanitized}/`)
-					) {
+					if (middlewarePathMatches(sanitized, node.path)) {
 						if (middlewares.length > 0) {
 							node.middlewares.push(
 								...(middlewares as MiddlewareHandler<Context>[]),
