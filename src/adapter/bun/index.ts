@@ -37,8 +37,11 @@ export const BunAdapter: ServeXAdapter = {
 				options = portOrOptions;
 			}
 
+			const nativeRoutes = app.getNativeRoutes();
+
 			const server = Bun.serve({
 				...options,
+				...(nativeRoutes ? { routes: nativeRoutes } : {}),
 				// @ts-ignore: Bun's fetch expects `this: Server` but our stored arrow function is compatible at runtime
 				fetch: app.fetch,
 			});

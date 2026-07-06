@@ -211,6 +211,13 @@ export interface ServerOptions<B extends string = "/"> {
 	 */
 	nativeStaticResponse?: boolean;
 	/**
+	 * Omit explicit `Content-Type` on compiled context-free responses to reduce
+	 * Bun `Response` init overhead. Faster, but not HTTP-spec faithful — clients
+	 * may sniff or mis-parse bodies without a declared media type.
+	 * Default: false
+	 */
+	bareResponseHeaders?: boolean;
+	/**
 	 * Adapter to use for environment-specific features (e.g., listening on a port,
 	 * serving static files). Defaults to WebStandardAdapter.
 	 */

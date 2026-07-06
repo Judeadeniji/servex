@@ -1,10 +1,21 @@
 import type { ListenCallback, Serve, Server } from "./adapter/server";
 import type { ServeXAdapter } from "./adapter/types";
 import { WebStandardAdapter } from "./adapter/web-standard";
-import { compileRouteLifecycle } from "./compiler";
+import { compileRouteLifecycle, type ContextFreeExecutor } from "./compiler";
+import {
+	compileFetch,
+	groupContextFreeRoutes,
+	type CompiledFetch,
+} from "./compiler/compose-fetch";
+import { tryInlineHandler } from "./compiler/inline";
+import {
+	STREAM_HEADERS,
+	TEXT_HTML_HEADERS,
+	TEXT_PLAIN_HEADERS,
+} from "./context";
 import type { Context } from "./context";
 import type { ServeXExecutionContext } from "./core/fetch";
-import { baseFetch } from "./core/fetch";
+import { baseFetch, resolveErrorResponse } from "./core/fetch";
 import { RouterAdapter, RouterType } from "./router/adapter";
 import type { NormalisePath } from "./router/types";
 import type {
@@ -24,6 +35,15 @@ import type {
     TraceHandler
 } from "./types";
 import { isHTMLBundle, SUPPORTED_METHODS } from "./utils";
+
+function normalizeStaticPath(path: string): string {
+	if (path === "" || path === "/") return "/";
+	return path.startsWith("/") ? path : `/${path}`;
+}
+
+function isStaticPath(path: string): boolean {
+	return !path.includes(":") && !path.includes("*");
+}
 
 export class ServeXRequest extends Request {}
 
@@ -341,6 +361,11 @@ export class ServeXApp<
 	 */
 	public readonly basePath: B;
 	public _nativeStaticResponse: boolean = false;
+	private _compiled = false;
+	/** GET/POST:path → context-free executor; bypasses router.match in fetch. */
+	readonly contextFreeRoutes = new Map<string, ContextFreeExecutor>();
+	private readonly contextFreeInlines = new Map<string, string>();
+	private _compiledFetch?: CompiledFetch;
 
 	constructor(
 		router: RouterAdapter,
@@ -350,6 +375,7 @@ export class ServeXApp<
 		public aot: boolean = false,
 		public jit: boolean = true,
 		nativeStaticResponse: boolean = false,
+		public bareResponseHeaders: boolean = false,
 		envAdapter: ServeXAdapter = WebStandardAdapter,
 	) {
 		super(router, envAdapter);
@@ -357,6 +383,7 @@ export class ServeXApp<
 		// normalisePath at runtime; cast to B since the normalised form is the
 		// contract the user agreed to when writing the literal.
 		this.basePath = normalisePath(basePath) as B;
+		this.installFetch();
 	}
 
 	onRequest(handler: HookHandler<Context<E>>) {
@@ -365,26 +392,134 @@ export class ServeXApp<
 	}
 
 	compile(): this {
+		this.contextFreeRoutes.clear();
+		this.contextFreeInlines.clear();
+		this._compiledFetch = undefined;
+
 		for (const route of this.routerAdapter.routes) {
 			const methodsToMatch = (
 				route.method === "ALL" ? SUPPORTED_METHODS : [route.method]
 			) as Method[];
+
+			if (!isStaticPath(route.path)) continue;
+
+			const path = normalizeStaticPath(route.path);
+
 			for (const method of methodsToMatch) {
-				const matched = this.routerAdapter.match(method, route.path);
-				if (matched?.handlers && matched.store) {
-					if (!matched.store.executor) {
-						matched.store.executor = compileRouteLifecycle(
-							Array.isArray(matched.handlers)
-								? matched.handlers
-								: [matched.handlers],
-							[],
-							this.hooks as unknown as Hooks<Env>,
-						);
-					}
+				const matched = this.routerAdapter.match(method, path);
+				if (!matched?.handlers || !matched.store) continue;
+
+				if (!matched.store.executor) {
+					matched.store.executor = compileRouteLifecycle(
+						Array.isArray(matched.handlers)
+							? matched.handlers
+							: [matched.handlers],
+						[],
+						this.hooks as unknown as Hooks<Env>,
+					);
+				}
+
+				const executor = matched.store.executor as ContextFreeExecutor & {
+					contextFree?: boolean;
+				};
+				if (executor.contextFree) {
+					const key = `${method}:${path}`;
+					this.contextFreeRoutes.set(key, executor);
+					const handlerFn = (
+						Array.isArray(matched.handlers)
+							? matched.handlers[0]
+							: matched.handlers
+					) as Function;
+					const inlined = tryInlineHandler(handlerFn);
+					if (inlined) this.contextFreeInlines.set(key, inlined.code);
 				}
 			}
 		}
+
+		if (this.jit && this.contextFreeRoutes.size > 0) {
+			const entries = [...this.contextFreeRoutes.entries()].map(
+				([key, handler]) =>
+					[key, handler, this.contextFreeInlines.get(key) ?? null] as const,
+			);
+			const grouped = groupContextFreeRoutes(entries);
+			this._compiledFetch = compileFetch(
+				{
+					basePath: this.basePath,
+					routes: grouped.routes,
+					executors: grouped.executors,
+					inlineBodies: grouped.inlineBodies,
+					bareResponseHeaders: this.bareResponseHeaders,
+				},
+				{
+					dynamicFetch: (request, env, executionCtx) =>
+						this.dispatchFetch(request, env, executionCtx),
+					resolveError: (error) => resolveErrorResponse(error, this.debug),
+					executors: grouped.executors,
+					TEXT_PLAIN_HEADERS,
+					TEXT_HTML_HEADERS,
+					STREAM_HEADERS,
+				},
+			);
+		}
+
+		this._compiled = true;
+		this.installFetch();
 		return this;
+	}
+
+	/** Point `fetch` at the compiled handler when available (zero wrapper overhead). */
+	private installFetch(): void {
+		if (this._compiledFetch) {
+			const compiled = this._compiledFetch;
+			this.fetch = (request, env?, executionCtx?) =>
+				compiled(request, env, executionCtx);
+			return;
+		}
+
+		this.fetch = (request, env?, executionCtx?) => {
+			this.ensureCompiled();
+			if (this._compiledFetch) {
+				return this._compiledFetch(request, env, executionCtx);
+			}
+			return this.dispatchFetch(request, env, executionCtx);
+		};
+	}
+
+	/** Pre-compile route executors when JIT is enabled. */
+	ensureCompiled(): void {
+		if (this.jit && !this._compiled) this.compile();
+	}
+
+	/**
+	 * Bun `routes` table: static Response literals plus context-free GET handlers.
+	 * Used when `nativeStaticResponse` is enabled.
+	 */
+	getNativeRoutes():
+		| Record<string, Response | Record<string, () => Response>>
+		| undefined {
+		if (!this._nativeStaticResponse) return undefined;
+
+		const routes: Record<string, Response | Record<string, () => Response>> =
+			{};
+
+		if (this.static) {
+			for (const [path, response] of Object.entries(
+				this.static as Record<string, Response>,
+			)) {
+				routes[path] = response;
+			}
+		}
+
+		this.ensureCompiled();
+		for (const [key, handler] of this.contextFreeRoutes) {
+			const sep = key.indexOf(":");
+			const method = key.slice(0, sep);
+			const path = key.slice(sep + 1);
+			if (method !== "GET" || routes[path]) continue;
+			routes[path] = { GET: handler };
+		}
+
+		return Object.keys(routes).length > 0 ? routes : undefined;
 	}
 	onBeforeHandle(handler: HookHandler<Context<E>>) {
 		this.hooks.onBeforeHandle.push(handler);
@@ -463,6 +598,19 @@ export class ServeXApp<
 		env?: Record<string, unknown>,
 		executionCtx?: unknown,
 	): Promise<Response> | Response => {
+		this.ensureCompiled();
+		if (this._compiledFetch) {
+			return this._compiledFetch(request, env, executionCtx);
+		}
+		return this.dispatchFetch(request, env, executionCtx);
+	};
+
+	/** Full request dispatch — used as fallback from compiled fetch. */
+	private dispatchFetch(
+		request: Request,
+		env?: Record<string, unknown>,
+		executionCtx?: unknown,
+	): Promise<Response> | Response {
 		const url = request.url;
 		const queryIndex = url.indexOf("?", 8);
 		const pathIdx = url.indexOf("/", 8);
@@ -476,10 +624,8 @@ export class ServeXApp<
 			);
 		}
 
-		// ── Base path stripping ───────────────────────────────────────────────
 		if (this.basePath !== "/") {
 			if (!pathname.startsWith(this.basePath)) {
-				// Request is outside this app's base path — return 404 immediately.
 				return new Response(
 					JSON.stringify({
 						statusCode: 404,
@@ -492,11 +638,19 @@ export class ServeXApp<
 					},
 				);
 			}
-			// Strip the prefix; ensure the remaining path starts with "/".
 			pathname = pathname.slice(this.basePath.length) || "/";
 		}
 
 		const method = request.method as Method;
+
+		const fastHandler = this.contextFreeRoutes.get(`${method}:${pathname}`);
+		if (fastHandler) {
+			try {
+				return fastHandler();
+			} catch (error) {
+				return resolveErrorResponse(error, this.debug);
+			}
+		}
 
 		return baseFetch(
 			this.routerAdapter,
@@ -510,7 +664,7 @@ export class ServeXApp<
 			this.debug,
 			this.jit,
 		);
-	};
+	}
 
 	request = (
 		input: RequestInfo,
@@ -523,7 +677,7 @@ export class ServeXApp<
 		options: string | number | Partial<Serve>,
 		callback?: ListenCallback,
 	): Server {
-		if (this.aot && this.jit) {
+		if (this.jit) {
 			this.compile();
 		}
 
@@ -539,9 +693,10 @@ export function createServer<E extends Env = Env, B extends string = "/">(
 		middlewares = [],
 		basePath,
 		debug = false,
-		aot = false,
+		aot = true,
 		jit = true,
 		nativeStaticResponse = false,
+		bareResponseHeaders = false,
 		adapter = WebStandardAdapter,
 	} = options;
 	const routerAdapter = new RouterAdapter({
@@ -556,6 +711,7 @@ export function createServer<E extends Env = Env, B extends string = "/">(
 		aot,
 		jit,
 		nativeStaticResponse,
+		bareResponseHeaders,
 		adapter,
 	) as ServeXRouter<E, {}, NormalisePath<B>> &
 		ServeXApp<E, {}, NormalisePath<B>>;

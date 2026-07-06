@@ -1,4 +1,4 @@
-import { compileRouteLifecycle } from "../compiler";
+import { compileRouteLifecycle, type RouteExecutor } from "../compiler";
 import { type Context, createContext } from "../context";
 import { HttpException } from "../http-exception";
 import type { RouterAdapter } from "../router/adapter";
@@ -56,11 +56,17 @@ function resolveRouteParams(
  * Key fix vs previous version: matched routes are compiled with the global
  * `middlewares` array included so they aren't silently dropped.
  */
+function isContextFreeExecutor(
+	executor: RouteExecutor,
+): executor is RouteExecutor & { contextFree: true } {
+	return (executor as { contextFree?: boolean }).contextFree === true;
+}
+
 function getOrCompileExecutor(
 	route: MatchedRoute | null,
 	middlewares: Handler<Context>[],
 	hooks: Hooks,
-): (context: Context) => Response | Promise<Response | undefined> | undefined {
+): RouteExecutor {
 	if (!route || !route.matched) {
 		// 404 path: route.handlers is empty, so we must run global middlewares.
 		// The router's pushMiddlewares only embeds into registered route nodes —
@@ -68,9 +74,7 @@ function getOrCompileExecutor(
 		return compileRouteLifecycle([], middlewares, hooks);
 	}
 
-	const cached = (route.executor ?? route.store?.executor) as (
-		context: Context,
-	) => Response | Promise<Response | undefined> | undefined;
+	const cached = (route.executor ?? route.store?.executor) as RouteExecutor | undefined;
 	if (cached) return cached;
 
 	const handlers = (
@@ -96,7 +100,7 @@ function getOrCompileExecutor(
  * - All other errors produce a 500 JSON body; when `debug` is true the message
  *   and stack trace are included.
  */
-function resolveErrorResponse(error: unknown, debug: boolean): Response {
+export function resolveErrorResponse(error: unknown, debug: boolean): Response {
 	if (error instanceof HttpException) return error.getResponse();
 
 	const message = debug
@@ -235,7 +239,33 @@ export function baseFetch(
 		return new Response("Method Not Allowed", { status: 405 });
 	}
 
-	// ── 2. Context ────────────────────────────────────────────────────────────
+	// ── 2. JIT executor (compile on first access) ─────────────────────────────
+	if (!jit) {
+		const context = createContext(
+			request,
+			envBindings ?? DEFAULT_ENV,
+			route ? resolveRouteParams(route) : null,
+			executionCtx,
+			debug,
+		);
+		return noJitPath(route, context, middlewares, hooks, executionCtx, debug);
+	}
+
+	const executor = getOrCompileExecutor(route, middlewares, hooks);
+
+	// ── 3. Context-free fast path (Elysia-style trivial routes) ───────────
+	if (isContextFreeExecutor(executor)) {
+		try {
+			const res = executor();
+			return res instanceof Response
+				? res
+				: new Response("Not Found", { status: 404 });
+		} catch (error) {
+			return resolveErrorResponse(error, debug);
+		}
+	}
+
+	// ── 4. Context ────────────────────────────────────────────────────────────
 	const context = createContext(
 		request,
 		envBindings ?? DEFAULT_ENV,
@@ -244,17 +274,7 @@ export function baseFetch(
 		debug,
 	);
 
-	// ── 3. Non-JIT fallback (aot: false) ─────────────────────────────────────
-	// When JIT is disabled we still need to run the full lifecycle but without
-	// the compiled executor.  We reuse the no-JIT path from the old
-	// fullRequestPath by compiling a one-shot executor (not cached).  This is
-	// intentionally slower — it's the opt-out path.
-	if (!jit) {
-		return noJitPath(route, context, middlewares, hooks, executionCtx, debug);
-	}
-
-	// ── 4. JIT executor ───────────────────────────────────────────────────────
-	const executor = getOrCompileExecutor(route, middlewares, hooks);
+	// ── 5. JIT executor with context ────────────────────────────────────────
 
 	const finalize = (r: Response | undefined): Response => {
 		const finalRes = r instanceof Response
