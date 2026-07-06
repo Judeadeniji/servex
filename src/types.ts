@@ -166,7 +166,6 @@ export type { Context };
 
 export interface ServerOptions<B extends string = "/"> {
 	router?: RouterType;
-	middlewares?: MiddlewareHandler<Context>[];
 	/**
 	 * A common URL prefix that is stripped from every incoming request's
 	 * pathname before routing. Useful when the app is mounted at a sub-path

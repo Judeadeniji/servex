@@ -690,7 +690,6 @@ export function createServer<E extends Env = Env, B extends string = "/">(
 ): ServeXRouter<E, {}, NormalisePath<B>> & ServeXApp<E, {}, NormalisePath<B>> {
 	const {
 		router = RouterType.SONIC,
-		middlewares = [],
 		basePath,
 		debug = false,
 		aot = true,
@@ -705,7 +704,7 @@ export function createServer<E extends Env = Env, B extends string = "/">(
 
 	return new ServeXApp<E, {}, NormalisePath<B>>(
 		routerAdapter,
-		middlewares,
+		[],
 		basePath as NormalisePath<B>,
 		debug,
 		aot,

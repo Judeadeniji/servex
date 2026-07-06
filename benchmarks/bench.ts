@@ -51,15 +51,14 @@ const middlewares: MiddlewareHandler<Context>[] = [
 const appNonJit = createServer({
 	router: RouterType.SONIC,
 	jit: false,
-	middlewares: [middlewares[0], middlewares[1]],
 });
+appNonJit.use(middlewares[0], middlewares[1]);
 appNonJit.get("/api/test", middlewares[2]);
 
 // Set up JIT App
 const appJit = createServer({ router: RouterType.SONIC, jit: true });
+appJit.use(middlewares[0], middlewares[1]);
 appJit.get("/api/test", middlewares[2]);
-// biome-ignore lint/suspicious/noExplicitAny: Internal router access for benchmark warmup
-(appJit as any).middlewares.push(middlewares[0], middlewares[1]);
 
 // Warmup JIT
 for (let i = 0; i < 5000; i++)

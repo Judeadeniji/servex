@@ -9,7 +9,6 @@ import { RouterType } from "servex";
 
 const app = createServer({
   router: RouterType.SONIC,
-  middlewares: [],
   basePath: "/",
   adapter: BunAdapter,
   aot: true,
@@ -27,12 +26,6 @@ const app = createServer({
 **Type:** `RouterType` — `SONIC` (default), `RADIX`, or `TRIE`
 
 Selects the routing engine. See [Routers](routers.md).
-
-### `middlewares`
-
-**Type:** `MiddlewareHandler[]` — default: `[]`
-
-Middleware registered at server creation time, equivalent to calling `app.use(...)` immediately after `createServer()`.
 
 ### `basePath`
 
