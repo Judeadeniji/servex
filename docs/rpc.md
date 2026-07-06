@@ -24,34 +24,63 @@ ServeX RPC uses [Standard Schema](https://github.com/standard-schema/standard-sc
 You can chain `.input()`, `.output()`, and `.error()` to strictly type and validate the data flowing through your RPC endpoints.
 
 ```typescript
-import { createRPCFunction } from "servex/rpc";
-import { HttpException } from "servex/http-exception";
+import { createRPCFunction, RPCError } from "servex/rpc";
 import { z } from "zod";
 
 const getUser = createRPCFunction()
   .input(z.object({ id: z.string() }))
   .output(z.object({ id: z.string(), name: z.string() }))
   .error(z.object({ code: z.literal("NOT_FOUND") }))
-  .handler(async (input, ctx) => {
-    // In a real app, query your database here
+  .handler(async (input) => {
     const user = await database.findUser(input.id);
-    
+
     if (!user) {
-      // Return or throw an HttpException with typed data.
-      // This maps perfectly to the .error() schema!
-      return new HttpException({ 
-        error: "TYPED_ERROR",
-        statusCode: 404,
-        message: "User could not be located",
-        data: { code: "NOT_FOUND" } 
+      return new RPCError("NOT_FOUND", "User could not be located", {
+        code: "NOT_FOUND",
       });
     }
-    
+
     return { id: user.id, name: user.name };
   });
 ```
 
 > **Note:** Validation errors on `.input()` automatically return a `400 Bad Request` to the client, while `.output()` validation failures result in a `500 Internal Server Error` as they indicate a server-side bug.
+
+## RPC Errors
+
+Use `RPCError` for domain errors in RPC handlers — not `HttpException` and not a generic `TYPED_ERROR` code.
+
+```typescript
+import { RPCError } from "servex/rpc";
+
+// Return or throw — both work
+return new RPCError("NOT_FOUND", "User not found", { code: "NOT_FOUND" });
+throw new RPCError("UNAUTHORIZED", "Invalid token");
+```
+
+Built-in codes map to HTTP status automatically:
+
+| Code | Status |
+|------|--------|
+| `VALIDATION_ERROR` | 400 |
+| `NOT_FOUND` | 404 |
+| `UNAUTHORIZED` | 401 |
+| Custom string codes | 500 (override with 4th `statusCode` argument) |
+
+Responses use the RPC envelope:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "User not found",
+    "data": { "code": "NOT_FOUND" }
+  }
+}
+```
+
+The client's `result.error` is an `RPCError` instance with `.code`, `.message`, and `.data`.
 
 ## Nested Groups
 
@@ -153,9 +182,9 @@ async function run() {
 
   // 2. Handle the Result explicitly
   if (result.isErr) {
-    // result.error is fully typed, including your custom RPCTypedError schemas
+    // result.error is an RPCError with typed data when .error() is defined
     console.error("RPC Failed:", result.error.message);
-    if (result.error.data?.code === "NOT_FOUND") {
+    if (result.error.code === "NOT_FOUND") {
         console.log("User was not found!");
     }
     return;

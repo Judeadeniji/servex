@@ -1,4 +1,5 @@
-import { HttpException } from "../http-exception";
+import type { JSONValue } from "../types";
+import { RPCError } from "./error";
 import { err, ok } from "./result";
 import type { InferClientFromRegistry, RPCRegistry } from "./types";
 
@@ -35,7 +36,6 @@ function createProxy(
 			: `${options.baseURL}${options.prefix ?? "/rpc"}${path.length > 0 ? `/${path.join("/")}` : ""}`);
 
 	return new Proxy(
-		// Target must be a function so the proxy is callable
 		() => {},
 		{
 			get(_, key: string) {
@@ -51,7 +51,6 @@ function createProxy(
 			},
 
 			async apply(_, __, args) {
-				// Called as a function — execute the RPC call
 				const fetcher = options.fetch ?? globalThis.fetch;
 				const response = await fetcher(endpointPath, {
 					method: "POST",
@@ -62,17 +61,21 @@ function createProxy(
 				const data = await response.json();
 
 				if (!data.ok || response.status >= 400) {
-					const errCode = data.error?.code ?? data.error;
-					const errMessage = data.error?.message ?? data.message;
-					const errData = data.error?.data ?? data.data;
+					const errPayload = data.error ?? {};
+					const errCode = errPayload.code ?? data.error ?? "INTERNAL_ERROR";
+					const errMessage =
+						errPayload.message ?? data.message ?? "RPC error";
+					const errData = (errPayload.data ?? data.data) as
+						| JSONValue
+						| undefined;
 
 					return err(
-						new HttpException({
-							statusCode: response.status,
-							error: errCode,
-							message: errMessage,
-							data: errData,
-						}),
+						new RPCError(
+							String(errCode),
+							String(errMessage),
+							errData,
+							response.status,
+						),
 					);
 				}
 

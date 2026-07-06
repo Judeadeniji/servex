@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { BadRequestError, InternalServerError, NotFoundError } from "./errors";
 import { HttpException } from "./http-exception";
 import { createServer } from "./index";
-import { RPCError, RPCTypedError } from "./rpc/error";
+import { RPCError } from "./rpc/error";
 
 describe("Error Handling System", () => {
 	describe("HttpException Base Class", () => {
@@ -141,26 +141,32 @@ describe("Error Handling System", () => {
 			const res = await app.fetch(new Request("http://localhost/"));
 			expect(res.status).toBe(401);
 			expect(await res.json()).toEqual({
-				statusCode: 401,
-				error: "UNAUTHORIZED",
-				message: "Go away",
-				data: { ip: "1.1.1.1" },
+				ok: false,
+				error: {
+					code: "UNAUTHORIZED",
+					message: "Go away",
+					data: { ip: "1.1.1.1" },
+				},
 			});
 		});
 
-		test("automatically catches returned RPCTypedError as HttpException", async () => {
+		test("automatically catches returned RPCError with typed data", async () => {
 			const app = createServer();
 			app.get("/", () => {
-				return new RPCTypedError({ custom: "data" });
+				return new RPCError("NOT_FOUND", "Missing resource", {
+					custom: "data",
+				});
 			});
 
 			const res = await app.fetch(new Request("http://localhost/"));
-			expect(res.status).toBe(500);
+			expect(res.status).toBe(404);
 			expect(await res.json()).toEqual({
-				statusCode: 500,
-				error: "TYPED_ERROR",
-				message: "Typed RPC error",
-				data: { custom: "data" },
+				ok: false,
+				error: {
+					code: "NOT_FOUND",
+					message: "Missing resource",
+					data: { custom: "data" },
+				},
 			});
 		});
 	});

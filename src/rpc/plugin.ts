@@ -1,5 +1,6 @@
 import { HttpException } from "../http-exception";
-import type { JSONValue, } from "../types";
+import type { JSONValue } from "../types";
+import { RPCError } from "./error";
 import { composeMiddlewares } from "./middleware";
 import { type CompileOptions, compileRoutes } from "./router";
 import type {
@@ -55,6 +56,10 @@ export function rpc<R extends Record<string, unknown>>(
 							output = await route.fn.handler(validatedInput, rpcCtx);
 						});
 
+						if (output instanceof RPCError) {
+							return output;
+						}
+
 						if (output instanceof Error) {
 							throw output;
 						}
@@ -75,8 +80,17 @@ export function rpc<R extends Record<string, unknown>>(
 							message: "Invalid JSON output",
 						});
 					} catch (err) {
-						if (err instanceof HttpException) {
+						if (err instanceof RPCError) {
 							return err;
+						}
+
+						if (err instanceof HttpException) {
+							return new RPCError(
+								String(err.error),
+								err.message,
+								err.data as JSONValue | undefined,
+								err.statusCode,
+							);
 						}
 
 						// Unknown error — don't leak internals

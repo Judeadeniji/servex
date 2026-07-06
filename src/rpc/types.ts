@@ -4,7 +4,9 @@ import type {
 	MiddlewareHandler,
 	Context as ServeXContext,
 	ServeXPlugin,
+	JSONValue,
 } from "../types";
+import type { RPCError } from "./error";
 import type { Result } from "./result";
 
 export type RPCContext = ServeXContext & {
@@ -71,9 +73,7 @@ export interface RPCFunctionBuilder<
 	): RPCFunctionDef<
 		unknown extends TInput ? NewInput : TInput,
 		unknown extends TOutput ? Exclude<Awaited<NewOutput>, Error> : TOutput,
-		Extract<Awaited<NewOutput>, HttpException<any>> extends HttpException<
-			infer E
-		>
+		Extract<Awaited<NewOutput>, RPCError<any>> extends RPCError<infer E>
 			? E
 			: _TError
 	>;
@@ -98,7 +98,7 @@ export type RPCClientFn<TInput, TOutput, TError> = (
 	input: TInput,
 	init?: RequestInit,
 ) => Promise<
-	Result<TOutput, HttpException<unknown extends TError ? unknown : TError>>
+	Result<TOutput, RPCError<unknown extends TError ? JSONValue : TError>>
 >;
 
 export interface RPCPluginInstance<R extends Record<string, unknown>>

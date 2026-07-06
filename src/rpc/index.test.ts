@@ -1,12 +1,12 @@
 import { describe, expect, it, mock } from "bun:test";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { createServer } from "../app";
-import { HttpException } from "../http-exception";
 import {
 	createRPCClient,
 	createRPCFunction,
 	createRPCGroup,
 	rpc,
+	RPCError,
 } from "./index";
 import type { RPCContext, RPCMiddleware } from "./types";
 
@@ -161,7 +161,8 @@ describe("RPC Module", () => {
 			const res = await client.test({ a: "test" });
 			expect(res.isErr).toBe(true);
 			if (res.isErr) {
-				expect(res.error.error).toBe("VALIDATION_ERROR");
+				expect(res.error).toBeInstanceOf(RPCError);
+				expect(res.error.code).toBe("VALIDATION_ERROR");
 				expect(res.error.data).toEqual({
 					issues: [{ path: ["test"], message: "Invalid input format" }],
 				});
@@ -174,11 +175,8 @@ describe("RPC Module", () => {
 				throwMe: createRPCFunction()
 					.error(createDummySchema<{ code: string }>())
 					.handler(async () => {
-						throw new HttpException({
-							error: "TYPED_ERROR",
-							statusCode: 500,
-							message: "Custom typed error",
-							data: { code: "MY_ERROR" },
+						throw new RPCError("NOT_FOUND", "Custom typed error", {
+							code: "MY_ERROR",
 						});
 					}),
 			});
@@ -193,6 +191,8 @@ describe("RPC Module", () => {
 			const res = await client.throwMe({});
 			expect(res.isErr).toBe(true);
 			if (res.isErr) {
+				expect(res.error).toBeInstanceOf(RPCError);
+				expect(res.error.code).toBe("NOT_FOUND");
 				expect(res.error.data).toEqual({ code: "MY_ERROR" });
 			}
 		});
@@ -201,11 +201,8 @@ describe("RPC Module", () => {
 			const app = createServer();
 			const plugin = rpc({
 				returnMe: createRPCFunction().handler(async () => {
-					return new HttpException({
-						error: "TYPED_ERROR",
-						statusCode: 500,
-						message: "Returned typed error",
-						data: { code: "RETURNED_ERROR" },
+					return new RPCError("INTERNAL_ERROR", "Returned typed error", {
+						code: "RETURNED_ERROR",
 					});
 				}),
 			});
@@ -219,6 +216,8 @@ describe("RPC Module", () => {
 			const res = await client.returnMe({});
 			expect(res.isErr).toBe(true);
 			if (res.isErr) {
+				expect(res.error).toBeInstanceOf(RPCError);
+				expect(res.error.code).toBe("INTERNAL_ERROR");
 				expect(res.error.data).toEqual({ code: "RETURNED_ERROR" });
 			}
 		});

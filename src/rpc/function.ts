@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { RPCTypedError } from "./error";
+import type { RPCError } from "./error";
 import type {
 	Infer,
 	RPCContext,
@@ -74,9 +74,7 @@ class RPCFunctionBuilderImpl<TInput, TOutput, TError>
 	): RPCFunctionDef<
 		unknown extends TInput ? NewInput : TInput,
 		unknown extends TOutput ? Exclude<Awaited<NewOutput>, Error> : TOutput,
-		Extract<Awaited<NewOutput>, RPCTypedError<any>> extends RPCTypedError<
-			infer E
-		>
+		Extract<Awaited<NewOutput>, RPCError<any>> extends RPCError<infer E>
 			? E
 			: TError
 	> {

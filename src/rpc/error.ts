@@ -6,46 +6,68 @@ export type RPCErrorCode =
 	| "NOT_FOUND"
 	| "UNAUTHORIZED"
 	| "INTERNAL_ERROR"
-	| "TYPED_ERROR";
+	| (string & {});
 
-export class RPCError extends HttpException<JSONValue> {
+function statusForCode(code: string): number {
+	switch (code) {
+		case "UNAUTHORIZED":
+			return 401;
+		case "NOT_FOUND":
+			return 404;
+		case "VALIDATION_ERROR":
+			return 400;
+		case "FORBIDDEN":
+			return 403;
+		default:
+			return 500;
+	}
+}
+
+export class RPCError<TData extends JSONValue = JSONValue> extends HttpException<TData> {
+	public readonly code: RPCErrorCode;
+
 	constructor(
-		public code: RPCErrorCode,
+		code: RPCErrorCode,
 		message: string,
-		public data?: JSONValue,
+		data?: TData,
+		statusCode?: number,
 	) {
-		const status =
-			code === "UNAUTHORIZED"
-				? 401
-				: code === "NOT_FOUND"
-					? 404
-					: code === "VALIDATION_ERROR"
-						? 400
-						: 500;
+		const status = statusCode ?? statusForCode(code);
 		super({
 			statusCode: status,
 			error: code,
 			message,
 			data: data ?? undefined,
 		});
+		this.code = code;
 		this.name = "RPCError";
 	}
 
-	toJSON(): JSONValue {
+	override getResponse(): Response {
+		return new Response(JSON.stringify(this.toJSON()), {
+			status: this.statusCode,
+			headers: {
+				"Content-Type": "application/json; charset=UTF-8",
+				...(this.headers as Record<string, string> | undefined),
+			},
+		});
+	}
+
+	toJSON(): {
+		ok: false;
+		error: { code: string; message: string; data: JSONValue | null };
+	} {
 		return {
 			ok: false,
 			error: {
 				code: this.code,
 				message: this.message,
-				data: this.data ?? null,
+				data: (this.data ?? null) as JSONValue | null,
 			},
 		};
 	}
 }
 
-export class RPCTypedError<T extends JSONValue = JSONValue> extends RPCError {
-	constructor(public readonly typedData: T) {
-		super("TYPED_ERROR", "Typed RPC error", typedData);
-		this.name = "RPCTypedError";
-	}
+export function isRPCError(error: unknown): error is RPCError {
+	return error instanceof RPCError;
 }

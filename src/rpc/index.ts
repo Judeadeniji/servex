@@ -1,5 +1,5 @@
 export { createRPCClient } from "./client";
-export { RPCError, RPCTypedError } from "./error";
+export { RPCError, isRPCError } from "./error";
 export { createRPCFunction } from "./function";
 export { createRPCGroup } from "./group";
 export { type RPCPluginOptions, rpc } from "./plugin";
