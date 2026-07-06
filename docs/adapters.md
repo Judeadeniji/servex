@@ -38,7 +38,14 @@ const server = app.listen(3000, (s) => {
 // server.stop();
 ```
 
-Enable `nativeStaticResponse: true` to inject static and context-free GET routes into `Bun.serve({ routes })` for maximum throughput.
+Enable `nativeStaticResponse: true` to inject static and context-free GET routes into `Bun.serve({ routes })` for maximum throughput. See [Deploying on Bun](deployment/bun.md#native-static-routes-getnativeroutes).
+
+## Deployment guides
+
+Step-by-step walkthroughs:
+
+- **[Deploying on Bun](deployment/bun.md)** — `listen()`, native routes, WebSockets, production config
+- **[Deploying on Cloudflare Workers](deployment/cloudflare.md)** — Wrangler, bindings, JIT limitations
 
 ## Running on Cloudflare Workers
 

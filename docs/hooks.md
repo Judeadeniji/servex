@@ -1,69 +1,79 @@
 # Hooks & Lifecycle
 
-ServeX provides two layers of lifecycle hooks: **Global Application Hooks** for request/response interception, and a **Trace API** for deep performance monitoring.
+ServeX exposes global lifecycle hooks on the main `app` instance (not on sub-routers). For performance timing, see [Trace API](trace.md).
 
-## Global Application Hooks
+## Hook reference
 
-ServeX exposes a robust set of hooks that let you tap into different phases of the request lifecycle. These are registered directly on your `app` instance.
+| Hook | Signature | When |
+|------|-----------|------|
+| `onRequest` | `(ctx) => …` | Request received, before routing |
+| `onBeforeHandle` | `(ctx) => …` | Route matched, before handler chain |
+| `onAfterHandle` | `(ctx, response) => …` | Handler finished — can modify or replace `Response` |
+| `onError` | `(error, ctx) => …` | Unhandled error or `HttpException` |
+| `onResponse` | `(ctx) => …` | Response finalized — read-only cleanup |
 
-- **`onRequest(ctx)`**: Runs immediately when a request is received, before any routing or middleware execution.
-- **`onBeforeHandle(ctx)`**: Runs after routing matches, but before the main route handler executes.
-- **`onAfterHandle(ctx, response)`**: Runs after the route handler has executed and produced a response. You can intercept, modify, or completely replace the outgoing `Response`.
-- **`onError(error, ctx)`**: Catches and handles any unhandled errors or `HttpException`s thrown during the request lifecycle.
-- **`onResponse(ctx)`**: The final hook, running right before the response is sent back to the client (read-only phase).
+Register on the app returned by `createServer()`:
 
-### Post Response Hooks
+```typescript
+const app = createServer()
+  .onRequest((c) => { /* ... */ })
+  .onBeforeHandle((c) => { /* ... */ })
+  .onAfterHandle((c, response) => response)
+  .onError((err, c) => c.json({ error: err.message }, 500))
+  .onResponse((c) => { /* logging */ })
+  .get("/", (c) => c.text("OK"));
+```
 
-Use the `onAfterHandle` hook to modify responses globally after the handler has finished, but before the response is finalized.
+## Modifying responses — `onAfterHandle`
 
 ```typescript
 app.onAfterHandle((c, response) => {
-  // Add global CORS headers or custom metrics
   response.headers.set("X-Powered-By", "ServeX");
-  
-  // You can modify the response or return an entirely new one!
   return response;
-});
-
-app.onResponse((c) => {
-  // Runs right as the response is flushed to the network.
-  // Useful for cleanup or logging, but you cannot modify the response here.
-  console.log(`Flushed response for ${c.req.url}`);
 });
 ```
 
-### Global Error Hook
+Return a new `Response` to replace the handler's output entirely.
 
-You can intercept all unhandled exceptions (including `HttpException`s) by defining a global `onError` hook. This is the ideal place to format your API's standard error response structure.
+## Global error handling — `onError`
 
 ```typescript
 import { HttpException } from "servex/http-exception";
+import { isHttpException } from "servex";
 
 app.onError((err, c) => {
-  console.error("Global Error Caught:", err);
-
-  if (err instanceof HttpException) {
-    // Gracefully format expected HTTP errors
+  if (isHttpException(err) || err instanceof HttpException) {
     return c.json({ ok: false, message: err.message }, err.status);
   }
-
-  // Handle completely unexpected crashes
+  console.error(err);
   return c.json({ ok: false, message: "Internal Server Error" }, 500);
 });
 ```
 
-## Trace API (Performance Monitoring)
+See [Errors](errors.md) for `HttpException`, named error classes, and return-vs-throw guidance.
 
-For advanced performance monitoring, ServeX exposes a low-level Trace API. This allows you to hook directly into the router's execution phases to measure execution time.
+## Post-response — `onResponse` vs `c.defer()`
+
+- **`onResponse`**: Runs after the response is produced, before it is sent. Cannot modify the response body or status.
+- **`c.defer()`**: Runs after the client receives the response. Ideal for logging and analytics.
 
 ```typescript
-app.trace((api) => {
-  api.onRequest(async () => {
-    const start = performance.now();
-    
-    // You can tap into different phases here to measure duration
-    
-    console.log(`Request started at ${start}`);
-  });
+app.onResponse((c) => {
+  console.log(`Finished ${c.req.method} ${c.req.url}`);
 });
 ```
+
+## Sub-routers
+
+Hooks registered on sub-routers via `app.route()` throw at registration time. Only the root `createServer()` app supports hooks.
+
+## Trace API
+
+For per-phase timing (`onRequest`, `onHandle`, etc. as observers), use `app.trace()`. See [Trace API](trace.md).
+
+## Related
+
+- [`examples/hooks.ts`](../examples/hooks.ts)
+- [Trace](trace.md)
+- [Errors](errors.md)
+- [Compiler](compiler.md) — hooks are unrolled into JIT executors

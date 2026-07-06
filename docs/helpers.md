@@ -1,112 +1,113 @@
 # ServeX Helpers
 
-ServeX provides several standalone, high-performance helpers located in `servex/helpers/*`.
+Standalone utilities under `servex/helpers/*` and `servex/cookie`.
 
 ## WebSockets
 
-ServeX leverages native Bun WebSockets for immense throughput. You can easily bootstrap a WebSocket engine and route:
+WebSockets are **Bun-only**. ServeX does not integrate WebSockets into `app.listen()` — you pass the manager's `websocket` object to `Bun.serve()` manually.
+
+**Full walkthrough:** [Deploying on Bun — WebSockets](deployment/bun.md#websockets)
+
+### Quick reference
 
 ```typescript
-import { createServer } from "servex";
 import { createWebSocketManager } from "servex/helpers/websocket";
 
-// Initialize the WebSocket manager with options
 const { websocket, createHandler } = createWebSocketManager({
-  maxPayloadLength: 1024 * 1024, // 1MB payload limit
+  maxPayloadLength: 1024 * 1024,
+  idleTimeout: 120,
 });
 
-const app = createServer();
-
-// Define a WebSocket handler
 const wsHandler = createHandler({
-  message(ws, msg) {
-    ws.send(`Echo: ${msg}`);
-  },
-  open(ws) {
-    console.log("Client connected!");
-  },
-  close(ws, code, reason) {
-    console.log(`Closed: ${code} ${reason}`);
-  }
+  open(ws) { console.log("connected"); },
+  message(ws, msg) { ws.send(`Echo: ${msg}`); },
+  close(ws, code, reason) { console.log(code, reason); },
+  drain(ws) { /* backpressure cleared */ },
 });
 
-// Bind it to a route
 app.get("/ws", (c) => wsHandler(c));
 
-// You must pass the `websocket` object into Bun.serve!
-Bun.serve({
-  port: 3000,
-  fetch: app.fetch,
-  websocket, 
-});
+Bun.serve({ port: 3000, fetch: app.fetch, websocket });
 ```
+
+### `ServerWebSocket` API
+
+| Method | Description |
+|--------|-------------|
+| `send(data)` | Send string or binary |
+| `close(code?, reason?)` | Close connection |
+| `subscribe(topic)` / `unsubscribe(topic)` | Pub/sub topics |
+| `publish(topic, data)` | Broadcast to topic subscribers |
+| `cork(fn)` | Batch sends |
+| `remoteAddress` | Client address |
+| `data` | Custom data from upgrade |
+
+### Passing custom data
+
+```typescript
+app.get("/ws/:room", (c) => wsHandler(c, { room: c.params("room")! }));
+```
+
+Access via `ws.data` in handler callbacks.
 
 ## Signed Cookies
 
-ServeX allows you to cryptographically sign and verify cookies to prevent client-side tampering.
-
 ```typescript
-import { 
-  getSignedCookie, 
-  setSignedCookie 
-} from "servex/helpers/cookie";
+import { getSignedCookie, setSignedCookie } from "servex/helpers/cookie";
 
 const SECRET = "super-secret-server-key";
 
 app.post("/login", async (c) => {
-  // Signs "user-data" and sets it in the Set-Cookie header
   await setSignedCookie(c, "session", "user-data", SECRET, {
     httpOnly: true,
-    secure: true
+    secure: true,
   });
   return c.text("Logged in");
 });
 
 app.get("/profile", async (c) => {
-  // Parses the cookie and verifies the cryptographic signature
   const session = await getSignedCookie(c, "session", SECRET);
-  
-  if (!session) return c.text("Unauthorized or Tampered", 401);
+  if (!session) return c.text("Unauthorized", 401);
   return c.text(`Welcome back, ${session}`);
 });
 ```
 
-You can also use the low-level `signCookie("value", SECRET)` and `verifyCookie(signedString, SECRET)` utilities manually.
+Low-level: `signCookie(value, secret)`, `verifyCookie(signed, secret)`.
 
 ## JWT Utilities
 
-If you need to manually issue or verify JSON Web Tokens (outside of the standard middleware), use the native JWT helpers:
+Manual JWT issue/verify outside the [JWT middleware](middlewares.md#jwt):
 
 ```typescript
 import { sign, verify, decode } from "servex/helpers/jwt";
 
-const SECRET = "secret-key-123";
-
-// Issue a token
-const token = await sign({ userId: 123, exp: Math.floor(Date.now() / 1000) + 3600 }, SECRET);
-
-// Verify a token
-try {
-  const payload = await verify(token, SECRET);
-  console.log(payload.userId);
-} catch (err) {
-  console.error("Token is invalid or expired");
-}
-
-// Decode without verifying (e.g. just reading the header/payload)
-const { header, payload } = decode(token);
+const SECRET = "secret-key";
+const token = await sign({ userId: 123 }, SECRET);
+const payload = await verify(token, SECRET);
+const { header, payload: p } = decode(token); // no verify
 ```
 
 ## Show Routes
 
-If you want to view a formatted list of all registered routes and their HTTP methods (great for debugging or CLI scripts), use `showRoutes`:
-
 ```typescript
 import { showRoutes } from "servex/helpers/show-routes";
 
-// To print to the console
 showRoutes(app);
-
-// To get the string back
-const routeList = showRoutes(app, { returnString: true });
+const text = showRoutes(app, { returnString: true });
 ```
+
+Also exported from `servex` main entry: `import { showRoutes } from "servex"`.
+
+## Cookie parser (`servex/cookie`)
+
+Low-level `parse` and `serialize` for cookie strings — used internally and available for custom middleware:
+
+```typescript
+import { parse, serialize } from "servex/cookie";
+```
+
+## Related
+
+- [Deploying on Bun](deployment/bun.md)
+- [Context — cookies](context.md#3-modifying-the-response)
+- [Built-in Middlewares — jwt](middlewares.md#jwt)

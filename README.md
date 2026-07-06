@@ -76,9 +76,9 @@ Full documentation index: **[`docs/README.md`](docs/README.md)**
 Quick links:
 
 - [Configuration](docs/configuration.md) · [Routing](docs/routing.md) · [Context](docs/context.md)
-- [Middleware](docs/middleware.md) · [Built-in Middlewares](docs/middlewares.md) · [Hooks](docs/hooks.md)
-- [Compiler](docs/compiler.md) · [Adapters](docs/adapters.md) · [HTTP Client](docs/client.md)
-- [RPC](docs/rpc.md) · [Errors](docs/errors.md) · [Examples](docs/README.md#examples)
+- [Deploy on Bun](docs/deployment/bun.md) · [Cloudflare Workers](docs/deployment/cloudflare.md)
+- [Middleware](docs/middleware.md) · [Plugins](docs/plugins.md) · [Trace](docs/trace.md)
+- [Compiler](docs/compiler.md) · [HTTP Client](docs/client.md) · [RPC](docs/rpc.md)
 
 ## 🏎️ Performance & Benchmarking
 

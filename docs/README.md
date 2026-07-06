@@ -8,7 +8,7 @@ ServeX is a high-performance, TypeScript-first HTTP framework built for [Bun](ht
 2. [Configuration](configuration.md) — all `createServer()` options
 3. [Routing](routing.md) — methods, params, validation, nesting
 4. [Context](context.md) — the `c` object API reference
-5. [Adapters](adapters.md) — deploy on Bun or Cloudflare Workers
+5. [Deploy on Bun](deployment/bun.md) or [Cloudflare Workers](deployment/cloudflare.md)
 
 ## Core guides
 
@@ -19,13 +19,22 @@ ServeX is a high-performance, TypeScript-first HTTP framework built for [Bun](ht
 | [Context](context.md) | Request parsing, responses, state, cookies, streaming |
 | [Middleware](middleware.md) | Writing and composing custom middleware |
 | [Built-in Middlewares](middlewares.md) | CORS, JWT, static files, compression, rate limit, logger |
-| [Hooks](hooks.md) | `onRequest`, `onBeforeHandle`, `onAfterHandle`, `onError`, trace |
+| [Hooks](hooks.md) | `onRequest`, `onBeforeHandle`, `onAfterHandle`, `onError` |
+| [Trace](trace.md) | Per-phase performance timing with `app.trace()` |
 | [Errors](errors.md) | `HttpException`, named error classes, `onError` |
-| [Features](features.md) | Plugins, cookies, HTML rendering |
+| [Plugins](plugins.md) | Reusable modules with deep type inference |
+| [Features](features.md) | CORS, cookies, HTML, inline static handlers |
 | [State & Storage](state.md) | Context variables, `createStorage()` |
 | [Routers](routers.md) | `RouterType.SONIC`, `RADIX`, `TRIE` |
 | [Compiler](compiler.md) | JIT/AOT, compose-fetch, context-free fast path |
 | [Adapters](adapters.md) | `BunAdapter`, `CloudflareAdapter`, `WebStandardAdapter` |
+
+## Deployment
+
+| Guide | Description |
+|-------|-------------|
+| [Bun](deployment/bun.md) | `listen()`, native routes, WebSockets, production config |
+| [Cloudflare Workers](deployment/cloudflare.md) | Wrangler, bindings, `jit: false`, limitations |
 
 ## Clients & integration
 

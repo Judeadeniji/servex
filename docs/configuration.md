@@ -90,7 +90,9 @@ When `true`:
 
 When `true`, static literal routes and context-free GET handlers are injected into `Bun.serve({ routes })` via `app.getNativeRoutes()` for maximum throughput on Bun.
 
-Requires `BunAdapter` and `app.listen()`.
+Requires `BunAdapter` and `app.listen()`. `BunAdapter.listen()` calls `app.getNativeRoutes()` and passes the result to `Bun.serve({ routes })`.
+
+Full walkthrough: [Deploying on Bun — Native static routes](deployment/bun.md#native-static-routes-getnativeroutes).
 
 ### `bareResponseHeaders`
 
