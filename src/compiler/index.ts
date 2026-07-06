@@ -1,7 +1,14 @@
 import type { Context } from "../context";
+import {
+	TEXT_HTML_HEADERS,
+	TEXT_PLAIN_HEADERS,
+	STREAM_HEADERS,
+} from "../context";
+import { mapCompactResponse } from "../adapter/web-standard/handler";
 import { createTracer } from "../trace";
 import type { Handler, Hooks, InternalHandler } from "../types";
 import { randomId, SERVEX_REQUEST_ID, SERVEX_TRACERS } from "../utils";
+import { tryInlineHandler } from "./inline";
 import { type Introspect, introspect } from "./introspect";
 
 /**
@@ -51,6 +58,55 @@ function hv(j: number): string {
 	return `h${j}`;
 }
 
+/** Shared deps payload for compiled route executors. */
+const INLINE_DEPS = {
+	TEXT_PLAIN_HEADERS,
+	TEXT_HTML_HEADERS,
+	STREAM_HEADERS,
+	mapCompactResponse,
+} as const;
+
+/**
+ * Emits handler invocation or inlined Response construction for a terminal layer.
+ */
+function emitTerminalHandler(
+	j: number,
+	handler: InternalHandler,
+	h: string,
+	indent: string,
+	async_: boolean,
+	sync: boolean,
+	allowInline: boolean,
+): string {
+	if (allowInline && !async_) {
+		const inlined =
+			typeof handler === "function"
+				? tryInlineHandler(handler as Function)
+				: null;
+		if (inlined) {
+			return `${indent}let res_${j} = ${inlined.code};\n`;
+		}
+	}
+
+	if (async_) {
+		return (
+			`${indent}let res_${j} = await ${h}(context);\n` +
+			`${indent}if (!(res_${j} instanceof Response) && !(res_${j} instanceof Error) && res_${j} != null) res_${j} = deps.mapCompactResponse(res_${j});\n`
+		);
+	}
+	if (sync) {
+		return (
+			`${indent}let res_${j} = ${h}(context);\n` +
+			`${indent}if (!(res_${j} instanceof Response) && !(res_${j} instanceof Error) && res_${j} != null) res_${j} = deps.mapCompactResponse(res_${j});\n`
+		);
+	}
+	return (
+		`${indent}let res_${j} = ${h}(context);\n` +
+		`${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n` +
+		`${indent}if (!(res_${j} instanceof Response) && !(res_${j} instanceof Error) && res_${j} != null) res_${j} = deps.mapCompactResponse(res_${j});\n`
+	);
+}
+
 /**
  * Emits `const [h0, h1, ...] = deps.handlers;` — replaces N runtime
  * `deps.handlers[j]` property+index lookups per request with N local
@@ -73,6 +129,7 @@ function buildLayerReturn(
 	j: number,
 	handlers: InternalHandler[],
 	indent: string,
+	allowInline: boolean,
 ): string {
 	if (j >= handlers.length) {
 		return `${indent}return undefined;\n`;
@@ -108,12 +165,7 @@ function buildLayerReturn(
 		code += `${indent}if (nextCalled_${j}) return await nextPromise_${j};\n`;
 		code += `${indent}return undefined;\n`;
 	} else {
-		if (async_) {
-			code += `${indent}let res_${j} = await ${h}(context);\n`;
-		} else {
-			code += `${indent}let res_${j} = ${h}(context);\n`;
-			code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
-		}
+		code += emitTerminalHandler(j, handler, h, indent, async_, false, allowInline);
 		code += `${indent}return (res_${j} instanceof Response || res_${j} instanceof Error) ? res_${j} : undefined;\n`;
 	}
 
@@ -133,7 +185,7 @@ function buildDispatchers(handlers: InternalHandler[]): string {
 	for (let k = handlers.length; k >= 1; k--) {
 		if (!handlerNeedsNext(handlers[k - 1])) continue;
 		code += `  async function restFrom_${k}(context) {\n`;
-		code += buildLayerReturn(k, handlers, "    ");
+		code += buildLayerReturn(k, handlers, "    ", false);
 		code += `  }\n`;
 	}
 	return code;
@@ -155,6 +207,7 @@ function buildLayer(
 	resultVar: string,
 	breakLabel: string,
 	sync: boolean,
+	allowInline: boolean,
 ): string {
 	if (j >= handlers.length) {
 		return `${indent}${resultVar} = undefined;\n${indent}break ${breakLabel};\n`;
@@ -190,16 +243,11 @@ function buildLayer(
 		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
 	} else if (sync) {
 		// Fully synchronous fast path: no await, no Promise guard, trust the contract.
-		code += `${indent}let res_${j} = ${h}(context);\n`;
+		code += emitTerminalHandler(j, handler, h, indent, false, true, allowInline);
 		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) { ${resultVar} = res_${j}; break ${breakLabel}; }\n`;
 		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
 	} else {
-		if (async_) {
-			code += `${indent}let res_${j} = await ${h}(context);\n`;
-		} else {
-			code += `${indent}let res_${j} = ${h}(context);\n`;
-			code += `${indent}if (res_${j} instanceof Promise) res_${j} = await res_${j};\n`;
-		}
+		code += emitTerminalHandler(j, handler, h, indent, async_, false, allowInline);
 		code += `${indent}if (res_${j} instanceof Response || res_${j} instanceof Error) { ${resultVar} = res_${j}; break ${breakLabel}; }\n`;
 		code += `${indent}${resultVar} = undefined; break ${breakLabel};\n`;
 	}
@@ -224,6 +272,7 @@ export function buildCompilerSource(
 
 	const anyNeedsNext = handlers.some(handlerNeedsNext);
 	const allSync = !anyNeedsNext && handlers.every((h) => !isAsyncFn(h));
+	const allowInline = handlers.length === 1 && !anyNeedsNext;
 
 	let code = "";
 	code += buildHandlerHoist(handlers);
@@ -240,7 +289,7 @@ export function buildCompilerSource(
 
 	code += `    let res;\n`;
 	code += `    handle_phase: {\n`;
-	code += buildLayer(0, handlers, "      ", "res", "handle_phase", allSync);
+	code += buildLayer(0, handlers, "      ", "res", "handle_phase", allSync, allowInline);
 	code += `    }\n`;
 	code += `    return res;\n`;
 	code += `  };\n`;
@@ -262,10 +311,46 @@ export function compileHandlerChain(
 
 	const code = buildCompilerSource(handlers, inference);
 	const fn = new Function("deps", code);
-	return fn({ handlers });
+	return fn({ handlers, ...INLINE_DEPS });
 }
 
-// ── Monolithic Lifecycle JIT Compiler ───────────────────────────────────────
+/** @internal Executor that needs no Context — skips createContext in fetch. */
+export type ContextFreeExecutor = (() => Response) & { contextFree: true };
+
+export type RouteExecutor =
+	| ContextFreeExecutor
+	| ((context: Context) => Response | undefined | Promise<Response | undefined>);
+
+/** True when a route can run without allocating a Context (Elysia-style trivial route). */
+export function isContextFreeEligible(
+	handlers: InternalHandler[],
+	middlewares: InternalHandler[],
+	hooks: Hooks,
+): boolean {
+	if (
+		hooks.onResponse.length > 0 ||
+		hooks.trace.length > 0 ||
+		hooks.onRequest.length > 0 ||
+		hooks.onBeforeHandle.length > 0 ||
+		hooks.onAfterHandle.length > 0 ||
+		hooks.onError.length > 0
+	) {
+		return false;
+	}
+
+	const allHandlers = [...middlewares, ...handlers];
+	if (allHandlers.length !== 1) return false;
+
+	const handler = allHandlers[0];
+	if (typeof handler !== "function") return false;
+	if (handlerNeedsNext(handler) || isAsyncFn(handler)) return false;
+
+	return tryInlineHandler(handler as Function) !== null;
+}
+
+function buildContextFreeSource(inlined: { code: string }): string {
+	return `return function() {\n  return ${inlined.code};\n};\n`;
+}
 
 export interface LifecycleConfiguration {
 	handlers: InternalHandler[];
@@ -295,12 +380,19 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 		return `return () => Promise.resolve(new Response("Not Found", { status: 404 }));\n`;
 	}
 
+	// ── Context-free path: fully inlined trivial route, no hooks ───────────
+	if (isContextFreeEligible(handlers, middlewares, hooks)) {
+		const inlined = tryInlineHandler(allHandlers[0] as Function)!;
+		return buildContextFreeSource(inlined);
+	}
+
 	// ── Fast path: no hooks, no trace ──────────────────────────────────────
 	// Emit the leanest possible executor. If the chain is also fully sync
 	// (no next(), no async handlers), skip Promise machinery entirely.
 	if (!hasAnyHook) {
 		const anyNeedsNext = allHandlers.some(handlerNeedsNext);
 		const allSync = !anyNeedsNext && allHandlers.every((h) => !isAsyncFn(h));
+		const allowInline = allHandlers.length === 1 && !anyNeedsNext;
 
 		let code = "";
 		code += buildHandlerHoist(allHandlers);
@@ -313,7 +405,7 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 
 		code += `    let res;\n`;
 		code += `    handle_phase: {\n`;
-		code += buildLayer(0, allHandlers, "      ", "res", "handle_phase", allSync);
+		code += buildLayer(0, allHandlers, "      ", "res", "handle_phase", allSync, allowInline);
 		code += `    }\n`;
 		code += `    if (res instanceof Error) throw res;\n`;
 		code += `    return res instanceof Response ? res : new Response("Not Found", { status: 404 });\n`;
@@ -438,7 +530,7 @@ export function buildLifecycleSource(config: LifecycleConfiguration): string {
 	// async wrapper already; per-handler async detection inside buildLayer
 	// still skips the redundant instanceof-Promise check for declared-async
 	// handlers.
-	code += buildLayer(0, allHandlers, "        ", "res", "handle_phase", false);
+	code += buildLayer(0, allHandlers, "        ", "res", "handle_phase", false, false);
 
 	code += `      }\n`;
 
@@ -512,7 +604,7 @@ export function compileRouteLifecycle(
 	handlers: InternalHandler[],
 	middlewares: InternalHandler[],
 	hooks: Hooks,
-): (context: Context) => Response | undefined | Promise<Response | undefined> {
+): RouteExecutor {
 	const allHandlers = [...middlewares, ...handlers];
 
 	const fns = allHandlers.filter(
@@ -529,17 +621,27 @@ export function compileRouteLifecycle(
 	];
 	const inference = introspect(allFnsToInspect as Handler[]);
 
+	const contextFree = isContextFreeEligible(handlers, middlewares, hooks);
 	const code = buildLifecycleSource({ handlers, middlewares, hooks, inference });
 	const fn = new Function("deps", code);
 
-	return fn({
+	const executor = fn({
 		handlers: allHandlers,
 		hooks,
 		randomId,
 		createTracer,
 		SERVEX_REQUEST_ID,
 		SERVEX_TRACERS,
-	});
+		...INLINE_DEPS,
+	}) as RouteExecutor;
+
+	if (contextFree) {
+		(executor as ContextFreeExecutor).contextFree = true;
+	}
+
+	return executor;
 }
 
+export * from "./compose-fetch";
+export * from "./inline";
 export * from "./introspect";
