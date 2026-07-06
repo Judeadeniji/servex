@@ -71,11 +71,14 @@ Your server will start and be ready to handle requests!
 
 ## 📖 Documentation
 
-Guides live in the [`docs/`](docs/) directory:
+Full documentation index: **[`docs/README.md`](docs/README.md)**
 
-- [Routing](docs/routing.md) · [Routers](docs/routers.md) · [Compiler](docs/compiler.md)
-- [Context](docs/context.md) · [Middleware](docs/middleware.md) · [Hooks](docs/hooks.md)
-- [Adapters](docs/adapters.md) · [RPC](docs/rpc.md) · [Errors](docs/errors.md)
+Quick links:
+
+- [Configuration](docs/configuration.md) · [Routing](docs/routing.md) · [Context](docs/context.md)
+- [Middleware](docs/middleware.md) · [Built-in Middlewares](docs/middlewares.md) · [Hooks](docs/hooks.md)
+- [Compiler](docs/compiler.md) · [Adapters](docs/adapters.md) · [HTTP Client](docs/client.md)
+- [RPC](docs/rpc.md) · [Errors](docs/errors.md) · [Examples](docs/README.md#examples)
 
 ## 🏎️ Performance & Benchmarking
 

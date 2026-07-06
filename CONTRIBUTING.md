@@ -5,7 +5,7 @@ Thank you for your interest in contributing! ServeX is a performance-first HTTP 
 ## Before You Start
 
 1. Read [`.agents/AGENTS.md`](.agents/AGENTS.md) and the rules under [`.agents/rules/`](.agents/rules/) — especially V8/Bun JIT optimization and benchmarking guidelines.
-2. Browse the guides in [`docs/`](docs/) for architecture context (routing, compiler, adapters, middleware).
+2. Browse the guides in [`docs/`](docs/) for architecture context (routing, compiler, adapters, middleware). Start at [`docs/README.md`](docs/README.md).
 
 ## Development
 

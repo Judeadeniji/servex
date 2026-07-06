@@ -4,18 +4,20 @@ ServeX provides a high-performance routing API designed for speed and simplicity
 
 ## Creating an Application & Configuration
 
-The entry point for a ServeX application is the `createServer()` function. You can pass a `ServerOptions` configuration object to customize the router's behavior, compilation strategies, and base paths.
+The entry point for a ServeX application is `createServer()`. See [Configuration](configuration.md) for every option.
 
 ```typescript
 import { createServer } from "servex";
+import { BunAdapter } from "servex/adapter";
+import { RouterType } from "servex";
 
 const app = createServer({
-  basePath: "/api/v1", // Optional: Prefix all routes registered on this app
-  debug: true,         // Optional: Enable debug mode for verbose logging
-  aot: true,           // Optional: Enable Ahead-of-Time compilation for routes
-  jit: true,           // Optional: Enable Just-in-Time optimizations
-  nativeStaticResponse: true, // Optional: Bypass the router entirely for static literal responses
-  adapter: "bun"       // Optional: Explicitly define the runtime adapter ("bun", "web-standard", etc.)
+  basePath: "/api/v1",
+  adapter: BunAdapter,
+  router: RouterType.SONIC,
+  aot: true,
+  jit: true,
+  nativeStaticResponse: false,
 });
 ```
 
@@ -182,3 +184,24 @@ const app = createServer();
 // Mounts the usersApp router at the /users prefix
 app.route("/users", usersApp);
 ```
+
+### Mounting External `fetch` Handlers
+
+Use `app.mount()` to delegate a path prefix to another framework's `fetch` handler (Hono, Elysia, or any Fetch-compatible app):
+
+```typescript
+import { createServer } from "servex";
+import { Hono } from "hono";
+
+const app = createServer();
+const hono = new Hono().get("/", (c) => c.text("Hello from Hono"));
+
+app.mount("/hono", hono.fetch);
+
+// GET /hono       → handled by Hono
+// GET /hono/foo   → handled by Hono (path stripped to /foo)
+```
+
+`mount()` strips the prefix from the URL before forwarding the request. `env` and `executionCtx` from the ServeX context are passed through to the mounted handler.
+
+ServeX can also be mounted *inside* other frameworks by exporting `app.fetch` — see `tests/mount.test.ts` for Hono and Elysia examples.
