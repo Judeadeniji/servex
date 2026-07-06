@@ -1,4 +1,8 @@
-import { compileRouteLifecycle, type RouteExecutor } from "../compiler";
+import {
+	compileRouteLifecycle,
+	type ContextFreeExecutor,
+	type RouteExecutor,
+} from "../compiler";
 import { type Context, createContext } from "../context";
 import { HttpException } from "../http-exception";
 import type { RouterAdapter } from "../router/adapter";
@@ -58,7 +62,7 @@ function resolveRouteParams(
  */
 function isContextFreeExecutor(
 	executor: RouteExecutor,
-): executor is RouteExecutor & { contextFree: true } {
+): executor is ContextFreeExecutor {
 	return (executor as { contextFree?: boolean }).contextFree === true;
 }
 
@@ -276,11 +280,11 @@ export function baseFetch(
 
 	// ── 5. JIT executor with context ────────────────────────────────────────
 
-	const finalize = (r: Response | undefined): Response => {
+	const finalize = (r: unknown): Response => {
 		const finalRes = r instanceof Response
 			? r
 			: r instanceof Error
-				? resolveErrorResponse(r as Error, debug)
+				? resolveErrorResponse(r, debug)
 				: new Response("Not Found", { status: 404 });
 		context.finalResponse = finalRes;
 		const needsPost = hooks.onResponse.length > 0 || !!context.deferred || hooks.trace.length > 0;
@@ -349,11 +353,11 @@ async function noJitPath(
 
 	let response: Response | undefined;
 	try {
-		const r = await executor(context);
+		const r: unknown = await executor(context);
 		response = r instanceof Response
 			? r
 			: r instanceof Error
-				? resolveErrorResponse(r as Error, debug)
+				? resolveErrorResponse(r, debug)
 				: new Response("Not Found", { status: 404 });
 	} catch (error) {
 		response = resolveErrorResponse(error, debug);

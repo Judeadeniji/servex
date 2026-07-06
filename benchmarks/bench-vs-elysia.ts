@@ -7,7 +7,7 @@
  *     which an in-process microbenchmark would hide.
  *   - Realistic request mix: static, single-param, multi-param, wildcard, 404.
  *     Single hot-route benchmarks are best-case for everything and tell you
- *     nothing about real apps (learned the hard way — see docs/jit-performance-work.md).
+ *     nothing about real apps — use a realistic request mix instead.
  *   - 3 rounds per framework, median taken. Single-run numbers are noise.
  *   - Sequential, not concurrent — avoids resource contention skewing one side.
  *   - No validation, no schema, minimal handlers on both sides.

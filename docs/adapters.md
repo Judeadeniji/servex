@@ -1,54 +1,63 @@
 # Adapters & Deployment
 
-ServeX abstracts the underlying HTTP server, allowing you to run the exact same codebase on Bun, Cloudflare Workers, Node.js (via Web Standard APIs), or any platform that supports the native `fetch` standard.
+ServeX is **built natively for Bun**. The core framework, compiler, and hot path assume Bun APIs and V8 JIT behavior. Adapters let you deploy the same route definitions on other Fetch-standard runtimes without changing handler code.
+
+> **Note:** ServeX does not target Node.js or Deno for its core development. Do not add Node built-ins or compatibility shims to the framework internals. The adapters below are thin deployment boundaries — not a promise of feature parity outside Bun.
 
 ## Choosing an Adapter
 
-When creating your server, you can explicitly provide an adapter. If omitted, ServeX defaults to the `WebStandardAdapter` to ensure maximum compatibility out-of-the-box.
+When creating your server, you can explicitly provide an adapter. If omitted, ServeX defaults to `WebStandardAdapter` (portable `fetch` handler, no `listen()`).
 
 ```typescript
 import { createServer } from "servex";
-import { CloudflareAdapter, BunAdapter, WebStandardAdapter } from "servex/adapter";
+import { BunAdapter, CloudflareAdapter, WebStandardAdapter } from "servex/adapter";
 
-const app = createServer({
-  // Pick the target runtime
-  adapter: BunAdapter
-});
+// Recommended for Bun servers — full listen(), static routes, native integrations
+const app = createServer({ adapter: BunAdapter });
 ```
 
-## Running on Bun / Node (Stand-alone)
+| Adapter | Use when |
+|---------|----------|
+| `BunAdapter` | Running on Bun with `app.listen()` — **recommended** |
+| `CloudflareAdapter` | Deploying to Cloudflare Workers (`export default { fetch }`) |
+| `WebStandardAdapter` | Any environment that only needs `app.fetch` (Workers, custom gateways) |
 
-For traditional server environments where the process stays alive and manages its own sockets, use `app.listen()`.
+## Running on Bun
 
 ```typescript
-// Uses Bun or Node native HTTP bindings under the hood
+import { createServer } from "servex";
+import { BunAdapter } from "servex/adapter";
+
+const app = createServer({ adapter: BunAdapter })
+  .get("/", (c) => c.text("Hello from Bun!"));
+
 const server = app.listen(3000, (s) => {
   console.log(`Server listening at http://${s.hostname}:${s.port}`);
 });
 
-// Shutting down
 // server.stop();
 ```
 
-## Running on Cloudflare Workers / Vercel Edge
+Enable `nativeStaticResponse: true` to inject static and context-free GET routes into `Bun.serve({ routes })` for maximum throughput.
 
-Serverless environments don't "listen" on a port. Instead, they expect you to export an object containing a `fetch` handler. ServeX exposes `app.fetch` which exactly matches the standard Fetch API signature.
+## Running on Cloudflare Workers
+
+Serverless environments don't bind ports. Export a `fetch` handler instead:
 
 ```typescript
-// src/index.ts
 import { createServer } from "servex";
 import { CloudflareAdapter } from "servex/adapter";
 
-const app = createServer({ adapter: CloudflareAdapter });
+const app = createServer({ adapter: CloudflareAdapter })
+  .get("/", (c) => c.text("Hello from the Edge!"));
 
-app.get("/", (c) => c.text("Hello from the Edge!"));
-
-// Export the fetch handler for the worker runtime
 export default {
-  fetch: app.fetch
+  fetch: app.fetch,
 };
 ```
 
+`listen()` is a no-op with a console warning on this adapter.
+
 ## Custom Adapters
 
-Because ServeX only relies on standard Web APIs (`Request`, `Response`, `URL`), you can build custom adapters for highly specialized environments (like AWS Lambda or service workers) by implementing the `ServeXAdapter` interface, which tells the framework how to serve static files and bind to ports natively.
+Implement the `ServeXAdapter` interface (`servex/adapter`) for specialized environments (AWS Lambda, service workers, etc.). Adapters only need to bridge `listen()` and response mapping — routing and compilation stay in the core.

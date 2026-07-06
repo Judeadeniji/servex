@@ -71,7 +71,11 @@ Your server will start and be ready to handle requests!
 
 ## 📖 Documentation
 
-For detailed guides, API references, and advanced usage, please check the [ServeX Documentation](https://github.com/judeadeniji/servex#readme) *(Coming Soon)*.
+Guides live in the [`docs/`](docs/) directory:
+
+- [Routing](docs/routing.md) · [Routers](docs/routers.md) · [Compiler](docs/compiler.md)
+- [Context](docs/context.md) · [Middleware](docs/middleware.md) · [Hooks](docs/hooks.md)
+- [Adapters](docs/adapters.md) · [RPC](docs/rpc.md) · [Errors](docs/errors.md)
 
 ## 🏎️ Performance & Benchmarking
 
@@ -87,7 +91,7 @@ bun run bench
 
 ## 🤝 Contributing
 
-We welcome contributions from the community! If you're interested in helping us build the fastest framework for Bun, please read our [Contributing Guide](https://github.com/judeadeniji/servex/blob/main/CONTRIBUTING.md) to get started.
+We welcome contributions from the community! If you're interested in helping us build the fastest framework for Bun, please read our [Contributing Guide](CONTRIBUTING.md) to get started.
 
 > **Note on Performance:** Every architectural decision in this codebase exists for a reason. If you're contributing, please ensure your changes do not regress performance. Review our internal rules for V8/Bun JIT optimization before submitting a PR.
 

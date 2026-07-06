@@ -7,6 +7,7 @@
 		"url": "https://github.com/judeadeniji/servex.git"
 	},
 	"main": "dist/index.js",
+	"types": "dist/index.d.ts",
 	"dependencies": {
 		"@standard-schema/spec": "^1.1.0"
 	},
@@ -24,8 +25,35 @@
 		"zod": "^4.4.3"
 	},
 	"exports": {
-		".": "./index.ts",
-		"./client": "./client.ts"
+		".": {
+			"types": "./index.ts",
+			"import": "./index.ts",
+			"default": "./dist/index.js"
+		},
+		"./client": {
+			"types": "./client.ts",
+			"import": "./client.ts",
+			"default": "./dist/client.js"
+		},
+		"./adapter": "./src/adapter/index.ts",
+		"./adapter/cloudflare-worker": "./src/adapter/cloudflare-worker/index.ts",
+		"./cookie": "./src/cookie/index.ts",
+		"./core/signal": "./src/core/signal.ts",
+		"./errors": "./src/errors.ts",
+		"./helpers/cookie": "./src/helpers/cookie/index.ts",
+		"./helpers/jwt": "./src/helpers/jwt/index.ts",
+		"./helpers/show-routes": "./src/helpers/show-routes/index.ts",
+		"./helpers/websocket": "./src/helpers/websocket/index.ts",
+		"./http-exception": "./src/http-exception.ts",
+		"./middlewares/basic-auth": "./src/middlewares/basic-auth/index.ts",
+		"./middlewares/compression": "./src/middlewares/compression/index.ts",
+		"./middlewares/cors": "./src/middlewares/cors/index.ts",
+		"./middlewares/jwt": "./src/middlewares/jwt/index.ts",
+		"./middlewares/logger": "./src/middlewares/logger/index.ts",
+		"./middlewares/rate-limit": "./src/middlewares/rate-limit/index.ts",
+		"./middlewares/serve-static": "./src/middlewares/serve-static/index.ts",
+		"./rpc": "./src/rpc/index.ts",
+		"./storage": "./src/storage/index.ts"
 	},
 	"bugs": {
 		"url": "https://github.com/judeadeniji/servex/issues"
@@ -43,7 +71,16 @@
 	],
 	"license": "MIT",
 	"scripts": {
-		"tsc": "tsgo"
+		"build": "tsgo -p tsconfig.build.json",
+		"tsc": "tsgo",
+		"test": "bun test",
+		"bench": "bun benchmarks/bench-vs-elysia.ts"
 	},
-	"type": "module"
+	"type": "module",
+	"files": [
+		"dist",
+		"src",
+		"index.ts",
+		"client.ts"
+	]
 }

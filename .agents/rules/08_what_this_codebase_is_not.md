@@ -14,6 +14,7 @@ Agents often try to normalize codebases by applying standard full-stack web deve
 
 - **Agent Action:** Do not introduce "clean architecture" abstractions, design patterns, generic factories, or excessive layering unless they have been explicitly benchmarked and proven to have zero overhead.
 
-### Strict Bun Exclusivity
+### Bun-First, Adapters for Deployment
 
-- **Agent Action:** ServeX is built natively for Bun. Do not use Node.js built-ins. Do not add Node compatibility shims. Do not attempt to make the codebase run on Node or Deno.
+- **Agent Action:** ServeX is built natively for Bun. Do not use Node.js built-ins in the core framework or hot path. Do not add Node compatibility shims or attempt to make the core run on Node or Deno.
+- **Agent Action:** `BunAdapter` is the primary target. `WebStandardAdapter` and `CloudflareAdapter` exist as thin deployment boundaries for Fetch-standard runtimes — do not expand them with Node-specific APIs or compromise Bun performance for portability.

@@ -68,7 +68,7 @@ export function optimizeComposeInline(body: string): string {
 
 /** Build grouped static routes from `METHOD:path` context-free entries. */
 export function groupContextFreeRoutes(
-	entries: Iterable<[string, () => Response, string | null]>,
+	entries: Iterable<readonly [string, () => Response, string | null]>,
 ): Pick<ComposeFetchConfig, "routes" | "executors" | "inlineBodies"> {
 	const byPath = new Map<string, Map<string, number>>();
 	const executors: Array<() => Response> = [];
