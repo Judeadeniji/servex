@@ -73,4 +73,4 @@ app.use("/public/*", serveStatic({ root: "./public" }));
 
 ## Plugins
 
-Reusable middleware bundles can be packaged as plugins. See [Features — Plugins](features.md).
+Reusable middleware bundles can be packaged as plugins. See [Plugins](plugins.md).
