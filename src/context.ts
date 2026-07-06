@@ -377,13 +377,29 @@ export interface Context<
 	status(): StatusCode;
 }
 
-const _warnIfFinished = function (this: Context, method: string) {
-	if (this._isFinished && !this.debug) {
+/** @internal Reused on response fast paths — Response copies into its own Headers. */
+export const TEXT_PLAIN_HEADERS = Object.freeze({
+	"Content-Type": "text/plain; charset=UTF-8",
+});
+
+/** @internal */
+export const TEXT_HTML_HEADERS = Object.freeze({
+	"Content-Type": "text/html; charset=UTF-8",
+});
+
+/** @internal */
+export const STREAM_HEADERS = Object.freeze({
+	"Content-Type": "text/plain; charset=UTF-8",
+	"Transfer-Encoding": "chunked",
+});
+
+function _warnIfFinished(ctx: Context, method: string) {
+	if (ctx._isFinished && !ctx.debug) {
 		console.warn(
 			`[ServeX] Warning: Attempted to call Context.${method}() after the response was already sent!`,
 		);
 	}
-};
+}
 
 const contextHelpers = {
 	markFinished(this: Context) {
@@ -416,7 +432,7 @@ const contextHelpers = {
 	},
 
 	setHeaders(this: Context, headers: { [key: string]: string | string[] }) {
-		_warnIfFinished.call(this, "setHeaders");
+		_warnIfFinished(this, "setHeaders");
 		for (const name in headers) {
 			if (Object.hasOwn(headers, name)) {
 				const value = headers[name];
@@ -438,7 +454,7 @@ const contextHelpers = {
 		value: string,
 		options?: ck.CookieSerializeOptions,
 	) {
-		_warnIfFinished.call(this, "setCookie");
+		_warnIfFinished(this, "setCookie");
 		const ckStr = ck.serialize(name, value, options);
 		this.header().append("Set-Cookie", ckStr);
 		return this;
@@ -543,7 +559,7 @@ const contextHelpers = {
 		status?: StatusCode,
 		_headers?: HeaderRecord,
 	) {
-		_warnIfFinished.call(this, "json");
+		_warnIfFinished(this, "json");
 		this._status = status ?? 200;
 
 		if (!this._headers && !_headers && !this._response) {
@@ -569,19 +585,19 @@ const contextHelpers = {
 		status?: StatusCode,
 		_headers?: HeaderRecord,
 	) {
-		_warnIfFinished.call(this, "text");
+		_warnIfFinished(this, "text");
 		this._status = status ?? 200;
 
 		if (!this._headers && !_headers && !this._response) {
 			this._response = new Response(text, {
 				status: this._status,
-				headers: { "Content-Type": "text/plain; charset=UTF-8" },
+				headers: TEXT_PLAIN_HEADERS,
 			});
 			return this._response;
 		}
 
 		const headers = this._headers || new Headers();
-		headers.set("Content-Type", "text/plain; charset=UTF-8");
+		headers.set("Content-Type", TEXT_PLAIN_HEADERS["Content-Type"]);
 		if (_headers) {
 			for (const key in _headers) {
 				const val = _headers[key];
@@ -599,19 +615,19 @@ const contextHelpers = {
 		status?: StatusCode,
 		_headers?: HeaderRecord,
 	) {
-		_warnIfFinished.call(this, "html");
+		_warnIfFinished(this, "html");
 		this._status = status ?? 200;
 
 		if (!this._headers && !_headers && !this._response) {
 			this._response = new Response(html, {
 				status: this._status,
-				headers: { "Content-Type": "text/html; charset=UTF-8" },
+				headers: TEXT_HTML_HEADERS,
 			});
 			return this._response;
 		}
 
 		const headers = this._headers || new Headers();
-		headers.set("Content-Type", "text/html; charset=UTF-8");
+		headers.set("Content-Type", TEXT_HTML_HEADERS["Content-Type"]);
 		if (_headers) {
 			for (const key in _headers) {
 				const val = _headers[key];
@@ -624,7 +640,7 @@ const contextHelpers = {
 	},
 
 	redirect(this: Context, location: string, status: StatusCode = 302) {
-		_warnIfFinished.call(this, "redirect");
+		_warnIfFinished(this, "redirect");
 		this._status = status;
 
 		if (!this._headers && !this._response) {
@@ -648,23 +664,20 @@ const contextHelpers = {
 		status?: StatusCode,
 		_headers?: HeaderRecord,
 	) {
-		_warnIfFinished.call(this, "stream");
+		_warnIfFinished(this, "stream");
 		this._status = status ?? 200;
 
 		if (!this._headers && !_headers && !this._response) {
 			this._response = new Response(stream, {
 				status: this._status,
-				headers: {
-					"Content-Type": "text/plain; charset=UTF-8",
-					"Transfer-Encoding": "chunked",
-				},
+				headers: STREAM_HEADERS,
 			});
 			return this._response;
 		}
 
 		const headers = this._headers || new Headers();
-		headers.set("Content-Type", "text/plain; charset=UTF-8");
-		headers.set("Transfer-Encoding", "chunked");
+		headers.set("Content-Type", STREAM_HEADERS["Content-Type"]);
+		headers.set("Transfer-Encoding", STREAM_HEADERS["Transfer-Encoding"]);
 		if (_headers) {
 			for (const key in _headers) {
 				const val = _headers[key];
