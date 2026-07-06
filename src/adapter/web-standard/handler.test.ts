@@ -13,19 +13,23 @@ describe("Web Standard Handler", () => {
 	describe("mapResponse", () => {
 		it("should map string and set text/plain", async () => {
 			const res = await mapResponse("hello", defaultSet());
-			expect(res.headers.get("content-type")).toBe("text/plain");
+			expect(res.headers.get("content-type")).toBe("text/plain; charset=UTF-8");
 			expect(await res.text()).toBe("hello");
 		});
 
 		it("should map object to JSON and set application/json", async () => {
 			const res = await mapResponse({ a: 1 }, defaultSet());
-			expect(res.headers.get("content-type")).toBe("application/json");
+			expect(res.headers.get("content-type")).toBe(
+				"application/json; charset=UTF-8",
+			);
 			expect(await res.json()).toEqual({ a: 1 });
 		});
 
 		it("should map array to JSON and set application/json", async () => {
 			const res = await mapResponse([1, 2], defaultSet());
-			expect(res.headers.get("content-type")).toBe("application/json");
+			expect(res.headers.get("content-type")).toBe(
+				"application/json; charset=UTF-8",
+			);
 			expect(await res.json()).toEqual([1, 2]);
 		});
 
@@ -52,13 +56,13 @@ describe("Web Standard Handler", () => {
 		it("should map string and set text/plain", async () => {
 			const res = await mapEarlyResponse("hello", defaultSet());
 			expect(res).toBeDefined();
-			expect(res!.headers.get("content-type")).toBe("text/plain");
+			expect(res!.headers.get("content-type")).toBe("text/plain; charset=UTF-8");
 			expect(await res!.text()).toBe("hello");
 		});
 
 		it("should fast path string without set", async () => {
 			const res = (await mapEarlyResponse("fast", defaultSet()))!;
-			expect(res.headers.get("content-type")).toBe("text/plain");
+			expect(res.headers.get("content-type")).toBe("text/plain; charset=UTF-8");
 			expect(await res.text()).toBe("fast");
 		});
 	});
@@ -66,13 +70,15 @@ describe("Web Standard Handler", () => {
 	describe("mapCompactResponse", () => {
 		it("should map string and set text/plain", async () => {
 			const res = await mapCompactResponse("hello");
-			expect(res.headers.get("content-type")).toBe("text/plain");
+			expect(res.headers.get("content-type")).toBe("text/plain; charset=UTF-8");
 			expect(await res.text()).toBe("hello");
 		});
 
 		it("should map object to JSON and set application/json", async () => {
 			const res = await mapCompactResponse({ foo: "bar" });
-			expect(res.headers.get("content-type")).toBe("application/json");
+			expect(res.headers.get("content-type")).toBe(
+				"application/json; charset=UTF-8",
+			);
 			expect(await res.json()).toEqual({ foo: "bar" });
 		});
 

@@ -21,8 +21,8 @@ import {
 	type ResponseSet,
 } from "../utils";
 
-const JSON_CONTENT_TYPE = "application/json";
-const TEXT_CONTENT_TYPE = "text/plain";
+const JSON_CONTENT_TYPE = "application/json; charset=UTF-8";
+const TEXT_CONTENT_TYPE = "text/plain; charset=UTF-8";
 
 // ─── mapResponse ─────────────────────────────────────────────────────────────
 
