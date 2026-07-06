@@ -504,7 +504,7 @@ export class ServeXApp<
 
 		if (this.static) {
 			for (const [path, response] of Object.entries(
-				this.static as Record<string, Response>,
+				this.static,
 			)) {
 				routes[path] = response;
 			}
@@ -538,7 +538,7 @@ export class ServeXApp<
 		return this;
 	}
 	trace(handler: TraceHandler<Context<E>>) {
-		this.hooks.trace.push(handler as never);
+		this.hooks.trace.push(handler);
 		return this;
 	}
 
@@ -552,7 +552,7 @@ export class ServeXApp<
 			pathOrPlugin !== null &&
 			"setup" in pathOrPlugin
 		) {
-			super.use(pathOrPlugin as ServeXPlugin);
+			super.use(pathOrPlugin);
 			return this;
 		}
 
@@ -563,7 +563,7 @@ export class ServeXApp<
 				middlewaresOrPlugins[0] !== null &&
 				"setup" in (middlewaresOrPlugins[0] as object)
 			) {
-				super.use(pathOrPlugin as string, middlewaresOrPlugins[0] as ServeXPlugin);
+				super.use(pathOrPlugin, middlewaresOrPlugins[0] as ServeXPlugin);
 				return this;
 			}
 			if (pathOrPlugin === "*" || pathOrPlugin === "/*") {
