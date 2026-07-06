@@ -28,7 +28,7 @@ import { type Introspect, introspect } from "./introspect";
  *                we generate a fully synchronous compiled function — no
  *                `async` keyword, no `await`, no Promise machinery at all.
  *
- * This is the same tradeoff Elysia's macro compiler makes: static classification
+ * Static classification of async vs sync handlers is a common compiler tradeoff:
  * buys real speed (no instanceof-Promise branch, no microtask ticks, no
  * Promise wrapper allocation on the hot path) in exchange for a documented
  * contract instead of fully dynamic runtime detection. If a "sync" handler
@@ -321,7 +321,7 @@ export type RouteExecutor =
 	| ContextFreeExecutor
 	| ((context: Context) => Response | undefined | Promise<Response | undefined>);
 
-/** True when a route can run without allocating a Context (Elysia-style trivial route). */
+/** True when a route can run without allocating a Context (trivial context-free route). */
 export function isContextFreeEligible(
 	handlers: InternalHandler[],
 	middlewares: InternalHandler[],

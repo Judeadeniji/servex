@@ -54,7 +54,7 @@ describe("JIT Compiler", () => {
 			expect(inlined?.code).toContain('Location: "/login"');
 		});
 
-		test("inlines bare string return like Elysia () => \"Hello\"", () => {
+		test("inlines bare string return like () => \"Hello\"", () => {
 			const fn = () => "Hello World";
 			const inlined = tryInlineHandler(fn);
 			expect(inlined?.code).toContain('new Response("Hello World"');

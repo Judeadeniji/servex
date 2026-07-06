@@ -218,7 +218,7 @@ function tryInlineContextMethod(
 /**
  * Attempt to inline a sync terminal handler that only returns a trivial
  * response — either `context.text/json/html/redirect(...)` with literals,
- * or a bare return value like Elysia's `() => "Hello World"`.
+ * or a bare return value like `() => "Hello World"`.
  */
 export function tryInlineHandler(fn: Function): InlinedResponse | null {
 	if (typeof fn !== "function") return null;

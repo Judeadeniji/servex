@@ -253,7 +253,7 @@ export function baseFetch(
 
 	const executor = getOrCompileExecutor(route, middlewares, hooks);
 
-	// ── 3. Context-free fast path (Elysia-style trivial routes) ───────────
+	// ── 3. Context-free fast path (trivial routes) ────────────────────────
 	if (isContextFreeExecutor(executor)) {
 		try {
 			const res = executor();

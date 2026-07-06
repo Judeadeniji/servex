@@ -5,7 +5,7 @@ import { BunAdapter } from "../../../src/adapter/bun";
 import { validator } from "../../../src/middlewares/validator";
 import { HttpException } from "../../errors";
 
-describe("Bun adapter integration (adapted from Elysia)", () => {
+describe("Bun adapter integration", () => {
 	it("handle query guard", async () => {
 		const app = createServer({ adapter: BunAdapter });
 

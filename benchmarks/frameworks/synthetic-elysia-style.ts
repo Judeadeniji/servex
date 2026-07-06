@@ -14,7 +14,7 @@ servexBare.fetch(new Request("http://localhost/"));
 
 const req = new Request("http://localhost/");
 
-group("Elysia-style bare return (fetch)", () => {
+group("Bare return handler (fetch)", () => {
 	bench("ServeX () => string", async () => {
 		await servexBare.fetch(req);
 	});

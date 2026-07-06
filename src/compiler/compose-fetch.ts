@@ -120,7 +120,7 @@ function emitRouteReturn(
 
 /**
  * Emits a compiled `fetch` with inlined URL parsing and a static-path
- * `switch` for context-free routes (Elysia `composeGeneralHandler` style).
+ * `switch` for context-free routes (composeGeneralHandler style).
  */
 export function buildComposeFetchSource(config: ComposeFetchConfig): string {
 	const { basePath, routes, inlineBodies } = config;

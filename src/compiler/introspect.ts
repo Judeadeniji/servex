@@ -72,7 +72,7 @@ export function mergeInference(
  * This is useful for JIT optimizations to avoid unnecessary parsing.
  *
  * Note: ServeX context exposes methods (e.g. \`c.query()\`), so this primarily looks for
- * method calls on the context parameter or its aliases, unlike Elysia which uses destructuring.
+ * method calls on the context parameter or its aliases, rather than destructuring.
  */
 export function introspect(
 	handlers: Handler[],
