@@ -252,7 +252,10 @@ export function baseFetch(
 			executionCtx,
 			debug,
 		);
-		return noJitPath(route, context, middlewares, hooks, executionCtx, debug);
+		// Matched routes already embed global middleware in route.handlers — pass
+		// [] here to avoid double-execution (mirrors getOrCompileExecutor).
+		const extraMiddlewares = route?.matched ? [] : middlewares;
+		return noJitPath(route, context, extraMiddlewares, hooks, executionCtx, debug);
 	}
 
 	const executor = getOrCompileExecutor(route, middlewares, hooks);
