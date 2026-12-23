@@ -579,5 +579,5 @@ export interface ServeXRouter<
 	 * This is used internally for AOT/JIT compilation, but can also be called
 	 * manually to produce a single handler function for use in other frameworks.
 	 */
-	compile(): Omit<this, "compile">;
+	compile(): this;
 }
